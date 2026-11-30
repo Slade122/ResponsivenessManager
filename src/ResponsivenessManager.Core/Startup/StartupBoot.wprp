@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WindowsPerformanceRecorder Version="1.0" Author="Responsiveness Manager">
+  <Profiles>
+    <SystemCollector Id="StartupSystem" Name="ResponsivenessManagerStartup">
+      <BufferSize Value="64" />
+      <Buffers Value="64" />
+      <MaximumFileSize Value="0" FileMode="Sequential" />
+      <FileMax Value="1" />
+    </SystemCollector>
+    <EventCollector Id="StartupEvents" Name="ResponsivenessManagerStartupEvents">
+      <BufferSize Value="64" />
+      <Buffers Value="32" />
+      <MaximumFileSize Value="128" FileMode="Sequential" />
+      <FileMax Value="1" />
+    </EventCollector>
+    <SystemProvider Id="StartupKernel">
+      <Keywords>
+        <Keyword Value="ProcessThread" />
+        <Keyword Value="Loader" />
+        <Keyword Value="SampledProfile" />
+        <Keyword Value="DiskIO" />
+        <Keyword Value="DiskIOInit" />
+        <Keyword Value="HardFaults" />
+        <Keyword Value="Filename" />
+      </Keywords>
+    </SystemProvider>
+    <SystemProvider Id="StartupKernelDetailed">
+      <Keywords>
+        <Keyword Value="ProcessThread" />
+        <Keyword Value="Loader" />
+        <Keyword Value="SampledProfile" />
+        <Keyword Value="DiskIO" />
+        <Keyword Value="DiskIOInit" />
+        <Keyword Value="HardFaults" />
+        <Keyword Value="Filename" />
+        <Keyword Value="CSwitch" />
+        <Keyword Value="ReadyThread" />
+      </Keywords>
+    </SystemProvider>
+    <EventProvider Id="StartupServices" Name="0063715b-eeda-4007-9429-ad526f62696e" Level="4" />
+    <EventProvider Id="StartupWinlogon" Name="dbe9b383-7cf3-4331-91cc-a3cb16a3b538" Level="4" />
+    <EventProvider Id="StartupShell" Name="30336ed4-e327-447c-9de0-51b652c86108" Level="4">
+      <Keywords><Keyword Value="0x204000000" /></Keywords>
+    </EventProvider>
+    <EventProvider Id="StartupSmss" Name="43e63da5-41d1-4fbf-aded-1bbed98fdd1d" Level="4">
+      <Keywords><Keyword Value="0x10000" /></Keywords>
+    </EventProvider>
+    <EventProvider Id="StartupPnp" Name="9c205a39-1250-487d-abd7-e831c6290539" Level="4">
+      <Keywords><Keyword Value="0x3B020" /></Keywords>
+    </EventProvider>
+    <EventProvider Id="StartupProfiles" Name="89b1e9f0-5aff-44a6-9b44-0a07a7ce5845" Level="4">
+      <Keywords><Keyword Value="0x2000000000000000" /></Keywords>
+    </EventProvider>
+    <EventProvider Id="StartupGroupPolicy" Name="aea1b4fa-97d1-45f2-a64c-4d69fffd92c9" Level="4">
+      <Keywords><Keyword Value="0x4000000000000000" /></Keywords>
+    </EventProvider>
+    <EventProvider Id="StartupTasks" Name="de7b24ea-73c8-4a09-985d-5bdadcfa9017" Level="4">
+      <Keywords><Keyword Value="0x8000000000000000" /></Keywords>
+    </EventProvider>
+    <EventProvider Id="StartupPerfTrack" Name="030f2f57-abd0-4427-bcf1-3a3587d7dc7d" Level="4">
+      <Keywords><Keyword Value="0x0001000000010000" /></Keywords>
+    </EventProvider>
+    <Profile Id="StartupBoot.Light.File" Name="StartupBoot" Description="Bounded next-boot startup activity" LoggingMode="File" DetailLevel="Light">
+      <Collectors>
+        <SystemCollectorId Value="StartupSystem">
+          <SystemProviderId Value="StartupKernel" />
+        </SystemCollectorId>
+        <EventCollectorId Value="StartupEvents"><EventProviders><EventProviderId Value="StartupServices" /><EventProviderId Value="StartupWinlogon" /><EventProviderId Value="StartupShell" /><EventProviderId Value="StartupSmss" /><EventProviderId Value="StartupPnp" /><EventProviderId Value="StartupProfiles" /><EventProviderId Value="StartupGroupPolicy" /><EventProviderId Value="StartupTasks" /><EventProviderId Value="StartupPerfTrack" /></EventProviders></EventCollectorId>
+      </Collectors>
+    </Profile>
+    <Profile Id="StartupBootDetailed.Light.File" Name="StartupBootDetailed" Description="Bounded startup with scheduler wait evidence; higher event volume" LoggingMode="File" DetailLevel="Light">
+      <Collectors>
+        <SystemCollectorId Value="StartupSystem"><SystemProviderId Value="StartupKernelDetailed" /></SystemCollectorId>
+        <EventCollectorId Value="StartupEvents"><EventProviders><EventProviderId Value="StartupServices" /><EventProviderId Value="StartupWinlogon" /><EventProviderId Value="StartupShell" /><EventProviderId Value="StartupSmss" /><EventProviderId Value="StartupPnp" /><EventProviderId Value="StartupProfiles" /><EventProviderId Value="StartupGroupPolicy" /><EventProviderId Value="StartupTasks" /><EventProviderId Value="StartupPerfTrack" /></EventProviders></EventCollectorId>
+      </Collectors>
+    </Profile>
+  </Profiles>
+</WindowsPerformanceRecorder>

@@ -1,0 +1,221 @@
+name: Windows build, test and release
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Build solution
+        run: dotnet build ResponsivenessManager.slnx --configuration Release -p:Platform=x64
+      - name: Hosted deterministic suite (native and hardware exclusions)
+        shell: pwsh
+        run: |
+          # Keep fixture-based tests in mixed classes; exclude only documented live cases.
+          $excluded = @(
+            # Interactive window, kernel tracing and privileged physical-memory scan.
+            'ControlledResponseTests.',
+            'LivePhysicalMemoryScanTests.',
+            'LiveCollectorTests.ProcessSamplerFindsSpinningThread',
+            'LiveCollectorTests.GpuCountersSampleLiveMachine',
+            'LiveCollectorTests.KernelTraceAttributesLoopbackTrafficToProcess',
+            'LiveCollectorTests.WindowProbeMeasuresExplorer',
+            'LiveCollectorTests.DriverResolverMapsKernel',
+            'LiveCollectorTests.KernelTraceResolvesInterruptRoutinesToDrivers',
+            'TraceSessionStatisticsTests.StoppingOwnedSessionPreservesOtherSessionAndProfilingInterval',
+            # Live CPU timing, counter, topology, power-plan and interrupt inventory.
+            'CpuGapProbeTests.LiveProbeRecordsExposureAndSupportsRestart',
+            'CpuGapProbeTests.MeasureLiveOverheadAndRawGapsWhenRequested',
+            'CpuDiagnosticsTests.NativeCpuCountersExposeIndividualProcessorsAndActualClocks',
+            'CpuDiagnosticsTests.CpuPowerPolicyReadsActivePowerSource',
+            'CpuTopologyTests.LiveNativeTopologyMatchesAllActiveProcessorsWithoutInventingLabels',
+            'ProcessorPowerSettingsTests.ReadsActivePlanIncludingHiddenProcessorSettings',
+            'InterruptConfigurationTests.LiveReadFindsNvidiaMsiAndReportsAllocatedDeviceConfiguration',
+            # GPU hardware, event logs, network/storage/service and process inventories.
+            'DxCoreGpuTelemetryTests.Live',
+            'NvmlGpuMonitorTests.LiveMonitorReadsNvidiaGpuWhenAvailable',
+            'BoardAndCoreClockTelemetryTests.LiveWheaLogIsReadable',
+            'GpuDriverEventCollectorTests.LiveSystemAndApplicationLogsAreReadableWithoutElevation',
+            'WindowsNetworkTests.NativeInterfacesMatchWindowsManagedIdentityAndProvideConfigurationWithoutTrafficProbes',
+            'WindowsStorageTests.NativeReadOnlyInventoryMapsLocalVolumesAndKeepsDeviceIdentity',
+            'ResourceMonitorTests.Live',
+            # Native thread wait probing and opt-in elevated TTD recorder integration.
+            'WaitChainTests.NativeWaitProbeIsBoundedAndDoesNotInventAHealthyApp',
+            'WaitChainTests.NativeWaitChainFindsAnIsolatedMutexDependency',
+            'TtdRecordingTests.RecordsAndStopsWithoutEndingTarget',
+            'TtdRecordingTests.DoesNotReplaceFileCreatedDuringRecording'
+          )
+          $filter = ($excluded | ForEach-Object { "FullyQualifiedName!~ResponsivenessManager.Tests.$_" }) -join '&'
+          dotnet test tests/ResponsivenessManager.Tests/ResponsivenessManager.Tests.csproj `
+            --configuration Release -p:Platform=x64 --filter "$filter"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build-test
+    runs-on: windows-2025
+    permissions:
+      contents: write
+    steps:
+      - name: Validate release tag
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+            throw "Release tag must be vMAJOR.MINOR.PATCH with no leading zeroes: $env:GITHUB_REF_NAME"
+          }
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Publish framework-dependent x64 application
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          dotnet publish src/ResponsivenessManager/ResponsivenessManager.csproj `
+            --configuration Release --runtime win-x64 --self-contained false `
+            -p:Platform=x64 -p:PublishProfile=win-x64 `
+            -p:WindowsAppSDKSelfContained=true -p:PublishSingleFile=false `
+            "-p:Version=$version" "-p:InformationalVersion=$version" `
+            -p:IncludeSourceRevisionInInformationalVersion=false `
+            --output "$env:RUNNER_TEMP/publish"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package and verify
+        shell: pwsh
+        run: |
+          $publish = Join-Path $env:RUNNER_TEMP 'publish'
+          $zip = Join-Path $env:RUNNER_TEMP 'ResponsivenessManager-win-x64.zip'
+          Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $publish 'LICENSE') -ErrorAction Stop
+          $required = @(
+            'ResponsivenessManager.exe',
+            'ResponsivenessManager.dll',
+            'ResponsivenessManager.deps.json',
+            'ResponsivenessManager.runtimeconfig.json',
+            'ResponsivenessManager.Core.dll',
+            'ResponsivenessManager.FanWorker.exe',
+            'ResponsivenessManager.FanWorker.dll',
+            'ResponsivenessManager.FanWorker.deps.json',
+            'ResponsivenessManager.FanWorker.runtimeconfig.json',
+            'ResponsivenessManager.StartupWorker.exe',
+            'ResponsivenessManager.StartupWorker.dll',
+            'ResponsivenessManager.StartupWorker.deps.json',
+            'ResponsivenessManager.StartupWorker.runtimeconfig.json',
+            'resources.pri'
+          )
+          $notices = @(
+            'LICENSE',
+            'ThirdParty/PawnIO/NOTICE.txt',
+            'ThirdParty/PawnIO/COPYING',
+            'ThirdParty/PawnIO/source-0.2.11.zip'
+          )
+          $required += $notices
+          foreach ($file in $required) {
+            if (-not (Test-Path -LiteralPath (Join-Path $publish $file) -PathType Leaf)) {
+              throw "Publish output is missing $file"
+            }
+          }
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $productVersion = (Get-Item (Join-Path $publish 'ResponsivenessManager.dll')).VersionInfo.ProductVersion
+          if ($productVersion -cne $version) {
+            throw "Published product version '$productVersion' does not match tag '$env:GITHUB_REF_NAME'."
+          }
+          $expectedFrameworks = @{
+            'ResponsivenessManager' = @('Microsoft.NETCore.App')
+            'ResponsivenessManager.FanWorker' = @('Microsoft.NETCore.App')
+            'ResponsivenessManager.StartupWorker' = @('Microsoft.NETCore.App', 'Microsoft.WindowsDesktop.App')
+          }
+          foreach ($name in $expectedFrameworks.Keys) {
+            $options = (Get-Content -Raw (Join-Path $publish "$name.runtimeconfig.json") | ConvertFrom-Json).runtimeOptions
+            if (-not $options -or $options.includedFrameworks) {
+              throw "$name is not framework-dependent."
+            }
+            $frameworks = @()
+            if ($options.framework) { $frameworks += $options.framework }
+            if ($options.frameworks) { $frameworks += @($options.frameworks) }
+            if ($frameworks.Count -ne $expectedFrameworks[$name].Count) {
+              throw "$name has unexpected framework requirements."
+            }
+            foreach ($expected in $expectedFrameworks[$name]) {
+              $matches = @($frameworks | Where-Object { $_.name -ceq $expected -and $_.version -cmatch '^11\.0\.[0-9]+$' })
+              if ($matches.Count -ne 1) { throw "$name does not require $expected version 11.0.x." }
+            }
+          }
+          $hashes = @{}
+          foreach ($file in $notices) {
+            $source = if ($file -ceq 'LICENSE') { 'LICENSE' } else { Join-Path 'src/ResponsivenessManager.Core' $file }
+            $hashes[$file] = (Get-FileHash -Algorithm SHA256 -LiteralPath $source).Hash
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $publish $file)).Hash -cne $hashes[$file]) {
+              throw "Published notice differs from source: $file"
+            }
+          }
+          Compress-Archive -Path (Join-Path $publish '*') -DestinationPath $zip
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
+            foreach ($file in $required) {
+              if ($file -cnotin $entries) { throw "ZIP root is missing $file" }
+            }
+            foreach ($file in $notices) {
+              $entry = $archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -ceq $file } | Select-Object -First 1
+              $stream = $entry.Open()
+              try {
+                $hash = (Get-FileHash -Algorithm SHA256 -InputStream $stream).Hash
+                if ($hash -cne $hashes[$file]) { throw "ZIP notice differs from source: $file" }
+              } finally {
+                $stream.Dispose()
+              }
+            }
+          } finally {
+            $archive.Dispose()
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ResponsivenessManager-win-x64
+          path: ${{ runner.temp }}/ResponsivenessManager-win-x64.zip
+          if-no-files-found: error
+      - name: Create draft, verify asset digest and publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'ResponsivenessManager-win-x64.zip'
+          gh release create $env:GITHUB_REF_NAME `
+            $zip --draft --verify-tag --title $env:GITHUB_REF_NAME --generate-notes `
+            --notes 'Requires Microsoft .NET 11 Desktop Runtime for Windows x64: https://dotnet.microsoft.com/download/dotnet/11.0 . Windows App SDK is included.'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $expected = 'sha256:' + (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          $digest = $null
+          for ($attempt = 0; $attempt -lt 5; $attempt++) {
+            # The tag-specific API only returns published releases; list includes drafts.
+            $json = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --paginate --slurp
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $pages = $json | ConvertFrom-Json
+            $drafts = @($pages | ForEach-Object { $_ } | Where-Object {
+              $_.draft -and $_.tag_name -ceq $env:GITHUB_REF_NAME
+            })
+            if ($drafts.Count -ne 1) { throw 'Expected exactly one draft for the release tag.' }
+            $release = $drafts[0]
+            $asset = @($release.assets | Where-Object { $_.name -ceq 'ResponsivenessManager-win-x64.zip' })
+            if ($asset.Count -ne 1) { throw 'Expected exactly one release ZIP asset.' }
+            $digest = $asset[0].digest
+            if ($digest) { break }
+            Start-Sleep -Seconds 3
+          }
+          if ($digest -cne $expected) {
+            throw "Release asset digest '$digest' does not match '$expected'; the release remains a draft."
+          }
+          gh release edit $env:GITHUB_REF_NAME --draft=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

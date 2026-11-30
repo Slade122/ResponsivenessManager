@@ -1,0 +1,19 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ResponsivenessManager.Core/ResponsivenessManager.Core.csproj" />
+    <Project Path="src/ResponsivenessManager.FanWorker/ResponsivenessManager.FanWorker.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/ResponsivenessManager.StartupWorker/ResponsivenessManager.StartupWorker.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/ResponsivenessManager/ResponsivenessManager.csproj">
+      <Platform Project="x64" />
+    </Project>
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ResponsivenessManager.Tests/ResponsivenessManager.Tests.csproj">
+      <Platform Project="x64" />
+    </Project>
+  </Folder>
+</Solution>

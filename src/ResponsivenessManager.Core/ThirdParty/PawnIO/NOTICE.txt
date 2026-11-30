@@ -1,0 +1,8 @@
+SmbusPIIX4.bin: unmodified signed module from PawnIO.Modules release 0.2.11.
+Copyright (C) 2025 Steve-Tech and contributors.
+License: LGPL-2.1-or-later; see COPYING.
+
+Upstream: https://github.com/namazso/PawnIO.Modules
+Release: https://github.com/namazso/PawnIO.Modules/releases/tag/0.2.11
+Corresponding module source is supplied in source-0.2.11.zip.
+No PawnIO driver or user-mode library is redistributed or installed by this app.

@@ -1,0 +1,1007 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="ResponsivenessManager.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:vm="using:ResponsivenessManager.ViewModels"
+    xmlns:controls="using:ResponsivenessManager.Controls"
+    xmlns:collectors="using:ResponsivenessManager.Core.Collectors"
+    Title="Responsiveness Manager">
+
+    <Grid x:Name="Root" RowSpacing="0" Background="{ThemeResource PanelAltBrush}" KeyDown="Root_KeyDown">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition x:Name="ResourceRow" Height="Auto" />
+            <RowDefinition x:Name="ContentRow" Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- Title bar: menu on the left, the rest is the drag area -->
+        <Grid x:Name="TitleBar" Grid.Row="0" Grid.ColumnSpan="2" Height="34" Background="{ThemeResource PanelAltBrush}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <MenuBar x:Name="Menu" Grid.Column="1" Height="34" VerticalAlignment="Center">
+                <MenuBarItem Title="File">
+                    <MenuFlyoutItem x:Name="RecordMenuItem" Text="Start recording" Click="RecordMenu_Click">
+                        <MenuFlyoutItem.KeyboardAccelerators>
+                            <KeyboardAccelerator Modifiers="Control" Key="R" />
+                        </MenuFlyoutItem.KeyboardAccelerators>
+                    </MenuFlyoutItem>
+                    <MenuFlyoutItem Text="Open recordings folder" Click="OpenRecordings_Click" />
+                    <MenuFlyoutSeparator />
+                    <MenuFlyoutItem Text="Export process table..." Click="Export_Click">
+                        <MenuFlyoutItem.KeyboardAccelerators>
+                            <KeyboardAccelerator Modifiers="Control" Key="E" />
+                        </MenuFlyoutItem.KeyboardAccelerators>
+                    </MenuFlyoutItem>
+                    <MenuFlyoutSeparator />
+                    <MenuFlyoutItem x:Name="SettingsMenuItem" Text="Settings" Click="SettingsMenu_Click" />
+                    <MenuFlyoutSeparator />
+                    <MenuFlyoutItem Text="Exit" Click="Exit_Click" KeyboardAcceleratorTextOverride="Alt+F4" />
+                </MenuBarItem>
+                <MenuBarItem Title="View">
+                    <MenuFlyoutItem Text="Overview" Tag="12" Click="TabMenu_Click" />
+                    <MenuFlyoutItem Text="Processes" Tag="0" Click="TabMenu_Click">
+                        <MenuFlyoutItem.KeyboardAccelerators>
+                            <KeyboardAccelerator Modifiers="Control" Key="Number1" />
+                        </MenuFlyoutItem.KeyboardAccelerators>
+                    </MenuFlyoutItem>
+                    <MenuFlyoutItem Text="Drivers" Tag="3" Click="TabMenu_Click">
+                        <MenuFlyoutItem.KeyboardAccelerators>
+                            <KeyboardAccelerator Modifiers="Control" Key="Number4" />
+                        </MenuFlyoutItem.KeyboardAccelerators>
+                    </MenuFlyoutItem>
+                    <MenuFlyoutItem Text="CPU" Tag="0" Click="MonitorPageMenu_Click" AutomationProperties.AutomationId="MonitorPage">
+                        <MenuFlyoutItem.KeyboardAccelerators>
+                            <KeyboardAccelerator Modifiers="Control" Key="Number6" />
+                        </MenuFlyoutItem.KeyboardAccelerators>
+                    </MenuFlyoutItem>
+                    <MenuFlyoutItem Text="Memory" Tag="1" Click="MonitorPageMenu_Click" AutomationProperties.AutomationId="MonitorPage" />
+                    <MenuFlyoutItem Text="GPU" Tag="5" Click="MonitorPageMenu_Click" AutomationProperties.AutomationId="MonitorPage" />
+                    <MenuFlyoutItem Text="Storage" Tag="2" Click="MonitorPageMenu_Click" AutomationProperties.AutomationId="MonitorPage" />
+                    <MenuFlyoutItem Text="Network" Tag="3" Click="MonitorPageMenu_Click" AutomationProperties.AutomationId="MonitorPage" />
+                    <MenuFlyoutItem Text="Services" Tag="6" Click="MonitorPageMenu_Click" AutomationProperties.AutomationId="MonitorPage" />
+                    <MenuFlyoutItem Text="Startup" Tag="13" Click="TabMenu_Click" />
+                    <MenuFlyoutItem Text="Hardware" Tag="6" Click="TabMenu_Click">
+                        <MenuFlyoutItem.KeyboardAccelerators>
+                            <KeyboardAccelerator Modifiers="Control" Key="Number7" />
+                        </MenuFlyoutItem.KeyboardAccelerators>
+                    </MenuFlyoutItem>
+                    <MenuFlyoutItem Text="Defender performance" Tag="7" Click="TabMenu_Click">
+                        <MenuFlyoutItem.KeyboardAccelerators>
+                            <KeyboardAccelerator Modifiers="Control" Key="Number8" />
+                        </MenuFlyoutItem.KeyboardAccelerators>
+                    </MenuFlyoutItem>
+                    <MenuFlyoutItem Text="Event log health" Tag="8" Click="TabMenu_Click">
+                        <MenuFlyoutItem.KeyboardAccelerators>
+                            <KeyboardAccelerator Modifiers="Control" Key="Number9" />
+                        </MenuFlyoutItem.KeyboardAccelerators>
+                    </MenuFlyoutItem>
+                    <MenuFlyoutItem Text="Graphs" Tag="9" Click="TabMenu_Click">
+                        <MenuFlyoutItem.KeyboardAccelerators>
+                            <KeyboardAccelerator Modifiers="Control" Key="Number0" />
+                        </MenuFlyoutItem.KeyboardAccelerators>
+                    </MenuFlyoutItem>
+                    <MenuFlyoutItem x:Name="FanControlMenuItem" Text="Fan control" Tag="10" Click="TabMenu_Click" />
+                    <MenuFlyoutItem Text="LED control" Tag="11" Click="TabMenu_Click" />
+                    <MenuFlyoutSeparator />
+                    <ToggleMenuFlyoutItem x:Name="ShowResourcesMenuItem" Text="System panels" IsChecked="True" Click="ShowResources_Click" />
+                    <ToggleMenuFlyoutItem x:Name="ShowAllMenuItem" Text="All processes" Click="ShowAllMenu_Click" />
+                    <MenuFlyoutSeparator />
+                    <ToggleMenuFlyoutItem x:Name="PauseMenuItem" Text="Pause updates" Click="Pause_Click">
+                        <ToggleMenuFlyoutItem.KeyboardAccelerators>
+                            <KeyboardAccelerator Modifiers="Control" Key="P" />
+                        </ToggleMenuFlyoutItem.KeyboardAccelerators>
+                    </ToggleMenuFlyoutItem>
+                    <ToggleMenuFlyoutItem x:Name="TopmostMenuItem" Text="Always on top" Click="Topmost_Click">
+                        <ToggleMenuFlyoutItem.KeyboardAccelerators>
+                            <KeyboardAccelerator Modifiers="Control" Key="T" />
+                        </ToggleMenuFlyoutItem.KeyboardAccelerators>
+                    </ToggleMenuFlyoutItem>
+                </MenuBarItem>
+                <MenuBarItem Title="Process">
+                    <MenuFlyoutItem Text="Filter" Click="Find_Click">
+                        <MenuFlyoutItem.KeyboardAccelerators>
+                            <KeyboardAccelerator Modifiers="Control" Key="F" />
+                        </MenuFlyoutItem.KeyboardAccelerators>
+                    </MenuFlyoutItem>
+                    <MenuFlyoutSeparator />
+                    <MenuFlyoutItem x:Name="PinMenuItem" Text="Pin selected as target" KeyboardAcceleratorTextOverride="Enter" Click="PinSelected_Click" />
+                    <MenuFlyoutItem x:Name="FollowMenuItem" Text="Follow foreground app" KeyboardAcceleratorTextOverride="Esc" Click="UnpinButton_Click" />
+                    <MenuFlyoutSeparator />
+                    <MenuFlyoutItem x:Name="CopyMenuItem" Text="Copy row" KeyboardAcceleratorTextOverride="Ctrl+C" Click="CopySelected_Click" />
+                    <MenuFlyoutItem x:Name="LocateMenuItem" Text="Open file location" Click="OpenLocation_Click" />
+                    <MenuFlyoutSeparator />
+                    <MenuFlyoutItem x:Name="EndMenuItem" Text="End process" KeyboardAcceleratorTextOverride="Del" Click="EndProcess_Click" />
+                </MenuBarItem>
+                <MenuBarItem Title="Overlay">
+                    <ToggleMenuFlyoutItem x:Name="OverlayVisibleMenuItem" Text="Show overlay" Click="OverlayVisibleMenu_Click">
+                        <ToggleMenuFlyoutItem.KeyboardAccelerators>
+                            <KeyboardAccelerator Modifiers="Control,Shift" Key="O" />
+                        </ToggleMenuFlyoutItem.KeyboardAccelerators>
+                    </ToggleMenuFlyoutItem>
+                    <MenuFlyoutItem x:Name="OverlayStartMenuItem" Text="Start overlay" Click="OverlayStart_Click" />
+                    <MenuFlyoutItem x:Name="OverlayNetworkMenuItem" Text="Network collection information..." Click="OverlayNetworkStart_Click" />
+                    <MenuFlyoutItem x:Name="OverlayExitMenuItem" Text="Exit overlay" Click="OverlayExit_Click" />
+                    <MenuFlyoutSeparator />
+                    <ToggleMenuFlyoutItem x:Name="OverlayAutoStartMenuItem" Text="Start overlay with this app" Click="OverlayAutoStart_Click" />
+                    <MenuFlyoutItem Text="Locate FrameOverlay.exe..." Click="OverlayLocate_Click" />
+                </MenuBarItem>
+                <MenuBarItem Title="Tools">
+                    <MenuFlyoutItem Text="Recordings" Tag="4" Click="TabMenu_Click">
+                        <MenuFlyoutItem.KeyboardAccelerators>
+                            <KeyboardAccelerator Modifiers="Control" Key="Number5" />
+                        </MenuFlyoutItem.KeyboardAccelerators>
+                    </MenuFlyoutItem>
+                    <MenuFlyoutSeparator />
+                    <ToggleMenuFlyoutItem x:Name="FanControlEnabledMenuItem" Text="Enable fan control" Click="FanControlEnabled_Click"
+                        ToolTipService.ToolTip="Optional. Off: no cooling discovery or control polling. Corsair LED control remains available." />
+                    <MenuFlyoutSeparator />
+                    <MenuFlyoutItem Text="CPU details" Click="CpuDetails_Click" />
+                    <MenuFlyoutItem Text="Mouse input timing..." Click="MouseInputTiming_Click" />
+                    <MenuFlyoutItem Text="Symbol settings..." Click="SymbolSettings_Click" />
+                    <MenuFlyoutSeparator />
+                    <MenuFlyoutItem Text="Task Manager" Tag="taskmgr.exe" Click="Tool_Click" />
+                    <MenuFlyoutItem Text="Resource Monitor" Tag="resmon.exe" Click="Tool_Click" />
+                    <MenuFlyoutItem Text="Device Manager" Tag="devmgmt.msc" Click="Tool_Click" />
+                    <MenuFlyoutItem Text="Event Viewer" Tag="eventvwr.msc" Click="Tool_Click" />
+                    <MenuFlyoutSeparator />
+                    <MenuFlyoutItem Text="Power options" Tag="powercfg.cpl" Click="Tool_Click" />
+                    <MenuFlyoutItem Text="Graphics settings" Tag="ms-settings:display-advancedgraphics" Click="Tool_Click" />
+                    <MenuFlyoutItem Text="Display settings" Tag="ms-settings:display-advanced" Click="Tool_Click" />
+                    <MenuFlyoutItem Text="Game Mode" Tag="ms-settings:gaming-gamemode" Click="Tool_Click" />
+                </MenuBarItem>
+                <MenuBarItem Title="Help">
+                    <MenuFlyoutItem Text="Reading the numbers" Click="HelpNumbers_Click">
+                        <MenuFlyoutItem.KeyboardAccelerators>
+                            <KeyboardAccelerator Key="F1" />
+                        </MenuFlyoutItem.KeyboardAccelerators>
+                    </MenuFlyoutItem>
+                    <MenuFlyoutItem Text="Keyboard shortcuts" Click="HelpShortcuts_Click" />
+                    <MenuFlyoutSeparator />
+                    <MenuFlyoutItem Text="About" Click="HelpAbout_Click" />
+                </MenuBarItem>
+            </MenuBar>
+            <Grid x:Name="DragArea" Grid.Column="2" Background="Transparent">
+                <TextBlock Text="Responsiveness Manager" FontSize="12" Foreground="{ThemeResource LabelBrush}" VerticalAlignment="Center" Margin="12,0,0,0" />
+            </Grid>
+            <!-- Right margin keeps the button clear of the system caption buttons. -->
+            <Button x:Name="SettingsTitleButton" Grid.Column="3" Height="34" Width="40" Margin="0,0,138,0" Padding="0"
+                    Background="Transparent" BorderThickness="0" Click="SettingsMenu_Click"
+                    AutomationProperties.Name="Settings" ToolTipService.ToolTip="Settings (Ctrl+,)">
+                <FontIcon Glyph="&#xE713;" FontSize="14" />
+            </Button>
+        </Grid>
+
+        <!-- Verdict: the one-glance answer to "why does it feel like this" -->
+        <Grid x:Name="VerdictPanel" Grid.Row="2" Grid.Column="1" Margin="12,4,16,12" Padding="0" Background="{ThemeResource PanelBrush}" CornerRadius="8" SizeChanged="VerdictPanel_SizeChanged">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="0" />
+                <ColumnDefinition x:Name="VerdictTextColumn" Width="*" />
+                <ColumnDefinition x:Name="VerdictMetricsColumn" Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Border x:Name="VerdictAccent" Grid.Column="0" Background="{ThemeResource LabelBrush}" Margin="0,12" CornerRadius="2" />
+            <StackPanel x:Name="VerdictTextPanel" Grid.Column="1" Padding="16,14,16,14" Spacing="4">
+                <TextBlock x:Name="VerdictHeadline" Text="Starting" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"
+                           MaxLines="2" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Text, ElementName=VerdictHeadline}" />
+                <StackPanel x:Name="VerdictExplanation" Spacing="8">
+                    <ToggleButton x:Name="VerdictDetailsToggle" IsChecked="False" Click="VerdictDetails_Click"
+                                  Background="Transparent" BorderThickness="0" Padding="0,4" MinHeight="24"
+                                  HorizontalAlignment="Left" CornerRadius="4"
+                                  AutomationProperties.Name="Verdict details">
+                        <ToggleButton.Resources>
+                            <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="Transparent" />
+                            <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="{ThemeResource NeutralColor}" />
+                        </ToggleButton.Resources>
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock Text="Details" FontSize="12" Foreground="{ThemeResource LabelBrush}" />
+                            <FontIcon x:Name="VerdictDetailsChevron" Glyph="&#xE70D;" FontSize="10" Foreground="{ThemeResource LabelBrush}" />
+                        </StackPanel>
+                    </ToggleButton>
+                    <StackPanel x:Name="VerdictExplanationContent" Spacing="8" Visibility="Collapsed">
+                        <TextBlock x:Name="VerdictDetail" Foreground="{ThemeResource LabelBrush}" FontSize="13" TextWrapping="Wrap" />
+                        <ItemsControl x:Name="FindingsList">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:FindingItem">
+                                    <Grid ColumnSpacing="8" Margin="0,2">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Ellipse Width="5" Height="5" Fill="{x:Bind Brush}" VerticalAlignment="Top" Margin="0,6,0,0" />
+                                        <TextBlock Grid.Column="1" Text="{x:Bind Title}" FontSize="13" TextWrapping="Wrap"
+                                                   Foreground="{x:Bind Brush}" ToolTipService.ToolTip="{x:Bind Detail}" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </StackPanel>
+            </StackPanel>
+            <StackPanel x:Name="VerdictMetrics" Grid.Column="2" Padding="16,14" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Top" MinWidth="240">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                    <TextBlock x:Name="TargetTag" FontSize="11" Foreground="{ThemeResource LabelBrush}" VerticalAlignment="Center" />
+                    <TextBlock x:Name="TargetName" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <Button x:Name="UnpinButton" Content="Unpin" Visibility="Collapsed" Click="UnpinButton_Click" Style="{StaticResource FlatButtonStyle}"
+                            ToolTipService.ToolTip="Follow the foreground app again (Esc)" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="16">
+                    <StackPanel ToolTipService.ToolTip="Present calls per measured second, not displayed frames. Low rates can be normal for on-demand apps or capped content.">
+                        <TextBlock Text="Presents/s" Style="{StaticResource MetricLabelStyle}" />
+                        <TextBlock x:Name="FpsText" Text="--" Style="{StaticResource MetricValueStyle}" />
+                    </StackPanel>
+                    <StackPanel ToolTipService.ToolTip="FPS from the slowest 1% of Present intervals, not displayed frames. Idle gaps can lower this for on-demand apps.">
+                        <TextBlock Text="1% low" Style="{StaticResource MetricLabelStyle}" />
+                        <TextBlock x:Name="LowText" Text="--" Style="{StaticResource MetricValueStyle}" />
+                    </StackPanel>
+                    <StackPanel ToolTipService.ToolTip="FrameOverlay PresentMon timing; not physical input-to-display latency.">
+                        <TextBlock Text="Latency ms" Style="{StaticResource MetricLabelStyle}" />
+                        <TextBlock x:Name="LatencyText" Text="--" Style="{StaticResource MetricValueStyle}" />
+                    </StackPanel>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="6">
+                    <StackPanel.Resources>
+                        <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="{ThemeResource PanelAltColor}" />
+                        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="{ThemeResource PanelHoverColor}" />
+                        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="{ThemeResource PanelPressedColor}" />
+                        <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="{ThemeResource NeutralColor}" />
+                        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="{ThemeResource NeutralColor}" />
+                        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="{ThemeResource NeutralColor}" />
+                        <SolidColorBrush x:Key="ToggleButtonBorderBrushChecked" Color="{ThemeResource BorderColor}" />
+                        <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="{ThemeResource BorderColor}" />
+                        <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPressed" Color="{ThemeResource BorderColor}" />
+                    </StackPanel.Resources>
+                    <ToggleButton x:Name="OverlayButton" Style="{StaticResource FlatToggleStyle}" Click="OverlayButton_Click"
+                                  ToolTipService.ToolTip="Show or hide FrameOverlay (Ctrl+Shift+O). Starts it if it isn't running.">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Ellipse x:Name="OverlayDot" Width="6" Height="6" Fill="{ThemeResource StaleBrush}" VerticalAlignment="Center" />
+                            <TextBlock x:Name="OverlayText" Text="Overlay" />
+                        </StackPanel>
+                    </ToggleButton>
+                    <ToggleButton x:Name="RecordButton" Style="{StaticResource FlatToggleStyle}" Click="RecordButton_Click"
+                                  ToolTipService.ToolTip="Record one line per second for a before/after comparison (Ctrl+R)">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <Ellipse Width="6" Height="6" Fill="{ThemeResource ProblemBrush}" VerticalAlignment="Center" />
+                            <TextBlock x:Name="RecordText" Text="Record" />
+                        </StackPanel>
+                    </ToggleButton>
+                </StackPanel>
+            </StackPanel>
+        </Grid>
+
+        <!-- Tabs: left nav matching the process details window; built in code -->
+        <ScrollViewer Grid.Row="2" Grid.RowSpan="3" Margin="12,4,0,8"
+                      HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                      VerticalScrollMode="Auto" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="TabStrip" Spacing="2" />
+        </ScrollViewer>
+
+        <!-- System-wide resources, separate from the foreground-app verdict above. -->
+        <ScrollViewer x:Name="ResourceScroll" Grid.Row="3" Grid.Column="1"
+                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      HorizontalScrollMode="Disabled">
+            <StackPanel x:Name="OverviewDashboard" Margin="12,4,16,12" Spacing="14">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="System activity" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                        <TextBlock Text="History" Foreground="{ThemeResource LabelBrush}" FontSize="12" VerticalAlignment="Center" />
+                        <ComboBox x:Name="OverviewHistoryRange" Width="140" AutomationProperties.Name="Overview history" SelectionChanged="OverviewHistoryRange_SelectionChanged">
+                            <ComboBoxItem Content="1 minute" Tag="1" />
+                            <ComboBoxItem Content="5 minutes" Tag="5" />
+                            <ComboBoxItem Content="15 minutes" Tag="15" />
+                        </ComboBox>
+                    </StackPanel>
+                </Grid>
+                <Grid x:Name="ResourceStrip" ColumnSpacing="12" />
+            </StackPanel>
+        </ScrollViewer>
+
+        <Grid x:Name="TabContent" Grid.Row="4" Grid.Column="1" Margin="12,4,16,8" Background="{ThemeResource PanelBrush}" CornerRadius="8">
+            <Grid x:Name="OverviewView" Visibility="Collapsed" />
+            <Grid x:Name="SettingsView" Visibility="Collapsed" />
+
+            <!-- Processes: grouped like the overlay panels -->
+            <Grid x:Name="ProcessesView">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Grid Padding="12,8,12,4" ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="240" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="FilterBox" PlaceholderText="Search processes" ToolTipService.ToolTip="Search processes (Ctrl+F)" FontSize="12" MinHeight="28" Padding="8,4" CornerRadius="6"
+                         TextChanged="FilterBox_TextChanged" KeyDown="FilterBox_KeyDown" />
+                <CheckBox x:Name="ShowAllBox" Grid.Column="1" Content="All processes" FontSize="12" MinWidth="0" Click="ShowAll_Click"
+                          ToolTipService.ToolTip="Off: only processes doing something (CPU, GPU, disk, network, frames or slow input)" />
+                <TextBlock x:Name="ProcessCountText" Grid.Column="2" FontSize="11" Foreground="{ThemeResource LabelBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+            </Grid>
+            <ScrollViewer x:Name="ProcessHorizontalScroll" Grid.Row="1" HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+            <Grid x:Name="ProcessTableGrid" MinWidth="1474">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Grid x:Name="ProcessGroupHeader" Padding="12,8,28,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="260" />
+                        <ColumnDefinition Width="14" />
+                        <ColumnDefinition Width="50" />
+                        <ColumnDefinition Width="70" />
+                        <ColumnDefinition Width="50" />
+                        <ColumnDefinition Width="14" />
+                        <ColumnDefinition Width="58" />
+                        <ColumnDefinition Width="58" />
+                        <ColumnDefinition Width="58" />
+                        <ColumnDefinition Width="46" />
+                        <ColumnDefinition Width="66" />
+                        <ColumnDefinition Width="66" />
+                        <ColumnDefinition Width="54" />
+                        <ColumnDefinition Width="66" />
+                        <ColumnDefinition Width="14" />
+                        <ColumnDefinition Width="52" />
+                        <ColumnDefinition Width="70" />
+                        <ColumnDefinition Width="14" />
+                        <ColumnDefinition Width="70" />
+                        <ColumnDefinition Width="70" />
+                        <ColumnDefinition Width="50" />
+                        <ColumnDefinition Width="60" />
+                        <ColumnDefinition Width="14" />
+                        <ColumnDefinition Width="58" />
+                        <ColumnDefinition Width="58" />
+                        <ColumnDefinition Width="58" />
+                        <ColumnDefinition Width="14" />
+                        <ColumnDefinition Width="62" />
+                        <ColumnDefinition Width="62" />
+                    </Grid.ColumnDefinitions>
+                    <controls:FrozenProcessColumn Grid.ColumnSpan="2" />
+                    <Border Grid.Column="2" Grid.ColumnSpan="3" BorderBrush="{ThemeResource GridLineBrush}" BorderThickness="0,0,0,1" Padding="4,0,4,3">
+                        <TextBlock Text="Response" FontSize="10" FontWeight="Bold" Foreground="{ThemeResource LabelBrush}" />
+                    </Border>
+                    <Border Grid.Column="6" Grid.ColumnSpan="8" BorderBrush="{ThemeResource GridLineBrush}" BorderThickness="0,0,0,1" Padding="4,0,4,3">
+                        <TextBlock Text="CPU" FontSize="10" FontWeight="Bold" Foreground="{ThemeResource LabelBrush}" />
+                    </Border>
+                    <Border Grid.Column="15" Grid.ColumnSpan="2" BorderBrush="{ThemeResource GridLineBrush}" BorderThickness="0,0,0,1" Padding="4,0,4,3">
+                        <TextBlock Text="GPU" FontSize="10" FontWeight="Bold" Foreground="{ThemeResource LabelBrush}" />
+                    </Border>
+                    <Border Grid.Column="18" Grid.ColumnSpan="4" BorderBrush="{ThemeResource GridLineBrush}" BorderThickness="0,0,0,1" Padding="4,0,4,3">
+                        <TextBlock Text="Memory" FontSize="10" FontWeight="Bold" Foreground="{ThemeResource LabelBrush}" />
+                    </Border>
+                    <Border Grid.Column="23" Grid.ColumnSpan="3" BorderBrush="{ThemeResource GridLineBrush}" BorderThickness="0,0,0,1" Padding="4,0,4,3">
+                        <TextBlock Text="Disk" FontSize="10" FontWeight="Bold" Foreground="{ThemeResource LabelBrush}" />
+                    </Border>
+                    <Border Grid.Column="27" Grid.ColumnSpan="2" BorderBrush="{ThemeResource GridLineBrush}" BorderThickness="0,0,0,1" Padding="4,0,4,3">
+                        <TextBlock Text="Network" FontSize="10" FontWeight="Bold" Foreground="{ThemeResource LabelBrush}" />
+                    </Border>
+                </Grid>
+                <Grid x:Name="ProcessHeader" Grid.Row="1" Padding="12,2,28,4" BorderBrush="{ThemeResource GridLineBrush}" BorderThickness="0,0,0,1">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="260" />
+                        <ColumnDefinition Width="14" />
+                        <ColumnDefinition Width="50" />
+                        <ColumnDefinition Width="70" />
+                        <ColumnDefinition Width="50" />
+                        <ColumnDefinition Width="14" />
+                        <ColumnDefinition Width="58" />
+                        <ColumnDefinition Width="58" />
+                        <ColumnDefinition Width="58" />
+                        <ColumnDefinition Width="46" />
+                        <ColumnDefinition Width="66" />
+                        <ColumnDefinition Width="66" />
+                        <ColumnDefinition Width="54" />
+                        <ColumnDefinition Width="66" />
+                        <ColumnDefinition Width="14" />
+                        <ColumnDefinition Width="52" />
+                        <ColumnDefinition Width="70" />
+                        <ColumnDefinition Width="14" />
+                        <ColumnDefinition Width="70" />
+                        <ColumnDefinition Width="70" />
+                        <ColumnDefinition Width="50" />
+                        <ColumnDefinition Width="60" />
+                        <ColumnDefinition Width="14" />
+                        <ColumnDefinition Width="58" />
+                        <ColumnDefinition Width="58" />
+                        <ColumnDefinition Width="58" />
+                        <ColumnDefinition Width="14" />
+                        <ColumnDefinition Width="62" />
+                        <ColumnDefinition Width="62" />
+                    </Grid.ColumnDefinitions>
+                        <controls:FrozenProcessColumn Grid.ColumnSpan="2">
+                        <Grid x:Name="FrozenProcessHeaderContent" Margin="0,0,14,0">
+                            <Button x:Name="ProcessNameHeader" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Left" Tag="Name" Click="SortHeader_Click" Content="Process" ToolTipService.ToolTip="Double-click or Enter pins a process as the target. Right-click for more." />
+                        </Grid>
+                    </controls:FrozenProcessColumn>
+                    <Button Grid.Column="2" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="Impact" Click="SortHeader_Click" Content="Impact" ToolTipService.ToolTip="0–100 response/resource heuristic, not measured delay. Hover a cell for observations." />
+                    <Button Grid.Column="3" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="Input" Click="SortHeader_Click" Content="UI ms" ToolTipService.ToolTip="One window's WM_NULL response, including scheduling; not input-to-display latency." />
+                    <Button Grid.Column="4" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="Frames" Click="SortHeader_Click" Content="Presents/s" ToolTipService.ToolTip="DXGI Present calls/s for one swap chain; not displayed frames. Excludes Vulkan/OpenGL." />
+                    <Button Grid.Column="6" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="Cpu" Click="SortHeader_Click" Content="CPU" ToolTipService.ToolTip="Whole-machine share in the selected measurement. Utility/Capacity include clock scaling." />
+                    <Button Grid.Column="7" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="Busy" Click="SortHeader_Click" Content="Busy" ToolTipService.ToolTip="Share of machine time running, unaffected by boost or throttling. Equals CPU in Busy time and ETW modes." />
+                    <Button Grid.Column="8" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="Thread" Click="SortHeader_Click" Content="Top thread" ToolTipService.ToolTip="Busiest thread's whole-machine busy time; one thread's limit is 100% ÷ logical CPU count." />
+                    <Button Grid.Column="9" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="Threads" Click="SortHeader_Click" Content="Threads" ToolTipService.ToolTip="Thread count." />
+                    <Button Grid.Column="10" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="Switches" Click="SortHeader_Click" Content="Switches/s" ToolTipService.ToolTip="Context switches/s for this process. High counts alone do not identify locks, polling or waiting." />
+                    <Button Grid.Column="11" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="CpuTime" Click="SortHeader_Click" Content="CPU time" ToolTipService.ToolTip="Total CPU time (user + kernel) since the process started, h:mm:ss, like Task Manager's CPU time." />
+                    <Button Grid.Column="12" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="CpuMinute" Click="SortHeader_Click" Content="CPU 1 min" ToolTipService.ToolTip="Share of the whole CPU averaged over the last minute. Catches bursty processes that the live CPU column misses between samples." />
+                    <Button Grid.Column="13" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="CpuWait" Click="SortHeader_Click" Content="CPU wait" ToolTipService.ToolTip="How long this app's threads waited for a free CPU (p99). High means CPUs are busy or held by interrupts." />
+                    <Button Grid.Column="15" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="Gpu" Click="SortHeader_Click" Content="GPU" ToolTipService.ToolTip="Busiest GPU engine for this app (3D, compute, copy, video), like Task Manager. From Windows' GPU Engine counters." />
+                    <StackPanel x:Name="GpuMemoryHeaders" Grid.Column="16" Orientation="Horizontal" />
+                    <Button Grid.Column="18" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="Memory" Click="SortHeader_Click" Content="RAM" ToolTipService.ToolTip="Working set: physical memory in use." />
+                    <Button Grid.Column="19" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="Private" Click="SortHeader_Click" Content="Private" ToolTipService.ToolTip="Private bytes: memory committed to this app alone (grows with leaks)." />
+                    <Button Grid.Column="20" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="Faults" Click="SortHeader_Click" Content="Page-ins/s" ToolTipService.ToolTip="Hard page faults per second: memory the app touched that had to be read from disk. Sustained high values make apps stall while they wait." />
+                    <Button Grid.Column="21" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="Handles" Click="SortHeader_Click" Content="Handles" ToolTipService.ToolTip="Open kernel handles." />
+                    <Button Grid.Column="23" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="Read" Click="SortHeader_Click" Content="Read/s" ToolTipService.ToolTip="Kernel physical disk reads per second over the measured drain interval (file-cache hits excluded)." />
+                    <Button Grid.Column="24" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="Write" Click="SortHeader_Click" Content="Write/s" ToolTipService.ToolTip="Kernel physical disk writes per second over the measured drain interval." />
+                    <Button Grid.Column="25" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="Disk" Click="SortHeader_Click" Content="Disk ms" ToolTipService.ToolTip="Mean completed request duration, at least 3 requests; not app wait." />
+                    <Button Grid.Column="27" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="Down" Click="SortHeader_Click" Content="Down/s" ToolTipService.ToolTip="TCP/UDP received per second." />
+                    <Button Grid.Column="28" Style="{StaticResource HeaderButtonStyle}" HorizontalContentAlignment="Right" Tag="Up" Click="SortHeader_Click" Content="Up/s" ToolTipService.ToolTip="TCP/UDP sent per second." />
+                </Grid>
+                <ListView x:Name="ProcessList" Grid.Row="2" SelectionMode="Single" IsDoubleTapEnabled="True" DoubleTapped="ProcessList_DoubleTapped"
+                          SelectionChanged="ProcessList_SelectionChanged" RightTapped="ProcessList_RightTapped" KeyDown="ProcessList_KeyDown" Padding="0,0,0,8">
+                    <ListView.ItemContainerTransitions>
+                        <TransitionCollection />
+                    </ListView.ItemContainerTransitions>
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                            <Setter Property="MinHeight" Value="28" />
+                            <Setter Property="Padding" Value="12,0,16,0" />
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="CornerRadius" Value="0" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="vm:ProcessItem">
+                            <Grid Background="{x:Bind RowBrush, Mode=OneWay}" Height="28" CornerRadius="4">
+                                <Grid.Resources>
+                                    <Style TargetType="Rectangle">
+                                        <Setter Property="Opacity" Value="0.35" />
+                                    </Style>
+                                </Grid.Resources>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="260" />
+                                    <ColumnDefinition Width="14" />
+                                    <ColumnDefinition Width="50" />
+                                    <ColumnDefinition Width="70" />
+                                    <ColumnDefinition Width="50" />
+                                    <ColumnDefinition Width="14" />
+                                    <ColumnDefinition Width="58" />
+                                    <ColumnDefinition Width="58" />
+                                    <ColumnDefinition Width="58" />
+                                    <ColumnDefinition Width="46" />
+                                    <ColumnDefinition Width="66" />
+                                    <ColumnDefinition Width="66" />
+                                    <ColumnDefinition Width="54" />
+                                    <ColumnDefinition Width="66" />
+                                    <ColumnDefinition Width="14" />
+                                    <ColumnDefinition Width="52" />
+                                    <ColumnDefinition Width="70" />
+                                    <ColumnDefinition Width="14" />
+                                    <ColumnDefinition Width="70" />
+                                    <ColumnDefinition Width="70" />
+                                    <ColumnDefinition Width="50" />
+                                    <ColumnDefinition Width="60" />
+                                    <ColumnDefinition Width="14" />
+                                    <ColumnDefinition Width="58" />
+                                    <ColumnDefinition Width="58" />
+                                    <ColumnDefinition Width="58" />
+                                    <ColumnDefinition Width="14" />
+                                    <ColumnDefinition Width="62" />
+                                    <ColumnDefinition Width="62" />
+                                </Grid.ColumnDefinitions>
+                                <controls:FrozenProcessColumn Grid.ColumnSpan="2">
+                                <Grid Background="{x:Bind RowBrush, Mode=OneWay}">
+                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="4,0">
+                                    <TextBlock Text="{x:Bind Name, Mode=OneWay}" FontSize="13" />
+                                    <TextBlock Text="{x:Bind PidText, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource LabelBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Text="{x:Bind TagText, Mode=OneWay}" FontSize="10" FontWeight="Bold" Foreground="{ThemeResource AccentBrush}" VerticalAlignment="Center" />
+                                </StackPanel>
+                                </Grid>
+                                </controls:FrozenProcessColumn>
+                                <Rectangle Grid.Column="1" Width="1" HorizontalAlignment="Center" Fill="{ThemeResource GridLineBrush}" />
+                                <TextBlock Grid.Column="2" Style="{StaticResource CellStyle}" Text="{x:Bind ImpactText, Mode=OneWay}" Foreground="{x:Bind ImpactBrush, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind ImpactReasons, Mode=OneWay}" />
+                                <TextBlock Grid.Column="3" Style="{StaticResource CellStyle}" Text="{x:Bind InputText, Mode=OneWay}" Foreground="{x:Bind InputBrush, Mode=OneWay}" />
+                                <TextBlock Grid.Column="4" Style="{StaticResource CellStyle}" Text="{x:Bind FramesText, Mode=OneWay}" />
+                                <Rectangle Grid.Column="5" Width="1" HorizontalAlignment="Center" Fill="{ThemeResource GridLineBrush}" />
+                                <TextBlock Grid.Column="6" Style="{StaticResource CellStyle}" Text="{x:Bind CpuText, Mode=OneWay}" Foreground="{x:Bind CpuBrush, Mode=OneWay}" />
+                                <TextBlock Grid.Column="7" Style="{StaticResource CellStyle}" Text="{x:Bind BusyText, Mode=OneWay}" Foreground="{ThemeResource LabelBrush}" />
+                                <TextBlock Grid.Column="8" Style="{StaticResource CellStyle}" Text="{x:Bind ThreadText, Mode=OneWay}" Foreground="{x:Bind ThreadBrush, Mode=OneWay}" />
+                                <TextBlock Grid.Column="9" Style="{StaticResource CellStyle}" Text="{x:Bind ThreadsText, Mode=OneWay}" Foreground="{ThemeResource LabelBrush}" />
+                                <TextBlock Grid.Column="10" Style="{StaticResource CellStyle}" Text="{x:Bind SwitchesText, Mode=OneWay}" Foreground="{ThemeResource LabelBrush}" />
+                                <TextBlock Grid.Column="11" Style="{StaticResource CellStyle}" Text="{x:Bind CpuTimeText, Mode=OneWay}" Foreground="{ThemeResource LabelBrush}" />
+                                <TextBlock Grid.Column="12" Style="{StaticResource CellStyle}" Text="{x:Bind CpuShareText, Mode=OneWay}" Foreground="{x:Bind CpuShareBrush, Mode=OneWay}" />
+                                <TextBlock Grid.Column="13" Style="{StaticResource CellStyle}" Text="{x:Bind CpuWaitText, Mode=OneWay}" Foreground="{x:Bind CpuWaitBrush, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind CpuWaitDetail, Mode=OneWay}" />
+                                <Rectangle Grid.Column="14" Width="1" HorizontalAlignment="Center" Fill="{ThemeResource GridLineBrush}" />
+                                <TextBlock Grid.Column="15" Style="{StaticResource CellStyle}" Text="{x:Bind GpuText, Mode=OneWay}" Foreground="{x:Bind GpuBrush, Mode=OneWay}" />
+                                <ItemsControl Grid.Column="16" ItemsSource="{x:Bind GpuMemoryCells}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:GpuMemoryCell">
+                                            <Grid Width="96" Height="28">
+                                                <TextBlock Style="{StaticResource CellStyle}" Text="{x:Bind Text, Mode=OneWay}" Foreground="{ThemeResource LabelBrush}" ToolTipService.ToolTip="{x:Bind Detail, Mode=OneWay}" />
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <Rectangle Grid.Column="17" Width="1" HorizontalAlignment="Center" Fill="{ThemeResource GridLineBrush}" />
+                                <TextBlock Grid.Column="18" Style="{StaticResource CellStyle}" Text="{x:Bind MemoryText, Mode=OneWay}" Foreground="{ThemeResource LabelBrush}" />
+                                <TextBlock Grid.Column="19" Style="{StaticResource CellStyle}" Text="{x:Bind PrivateText, Mode=OneWay}" Foreground="{ThemeResource LabelBrush}" />
+                                <TextBlock Grid.Column="20" Style="{StaticResource CellStyle}" Text="{x:Bind FaultsText, Mode=OneWay}" Foreground="{x:Bind FaultsBrush, Mode=OneWay}" />
+                                <TextBlock Grid.Column="21" Style="{StaticResource CellStyle}" Text="{x:Bind HandlesText, Mode=OneWay}" Foreground="{ThemeResource LabelBrush}" />
+                                <Rectangle Grid.Column="22" Width="1" HorizontalAlignment="Center" Fill="{ThemeResource GridLineBrush}" />
+                                <TextBlock Grid.Column="23" Style="{StaticResource CellStyle}" Text="{x:Bind ReadText, Mode=OneWay}" />
+                                <TextBlock Grid.Column="24" Style="{StaticResource CellStyle}" Text="{x:Bind WriteText, Mode=OneWay}" />
+                                <TextBlock Grid.Column="25" Style="{StaticResource CellStyle}" Text="{x:Bind DiskText, Mode=OneWay}" Foreground="{x:Bind DiskBrush, Mode=OneWay}" />
+                                <Rectangle Grid.Column="26" Width="1" HorizontalAlignment="Center" Fill="{ThemeResource GridLineBrush}" />
+                                <TextBlock Grid.Column="27" Style="{StaticResource CellStyle}" Text="{x:Bind DownText, Mode=OneWay}" />
+                                <TextBlock Grid.Column="28" Style="{StaticResource CellStyle}" Text="{x:Bind UpText, Mode=OneWay}" />
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+            </Grid>
+            </ScrollViewer>
+            <TextBlock x:Name="ProcessEmptyText" Grid.Row="1" Style="{StaticResource EmptyStateStyle}"
+                       Visibility="Collapsed" IsHitTestVisible="False" />
+            </Grid>
+
+            <Grid x:Name="DriversView" Visibility="Collapsed" />
+
+            <!-- Monitor (Resource Monitor parity; built in MainWindow.Monitor.cs) -->
+            <Grid x:Name="MonitorView" Visibility="Collapsed" />
+            <Grid x:Name="GraphsView" Visibility="Collapsed" />
+
+            <!-- Recordings -->
+            <Grid x:Name="RecordingsView" Visibility="Collapsed" ColumnSpacing="0" SizeChanged="DetailView_SizeChanged">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="RecordingSidebarColumn" Width="380" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid BorderBrush="{ThemeResource GridLineBrush}" BorderThickness="0,0,1,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <StackPanel Orientation="Horizontal" Spacing="8" Padding="12,10">
+                        <Button Content="Open folder" Style="{StaticResource FlatButtonStyle}" Click="OpenRecordings_Click" />
+                        <Button Content="Delete" Style="{StaticResource FlatButtonStyle}" Click="DeleteRecordings_Click" />
+                    </StackPanel>
+                    <ListView x:Name="RecordingList" Grid.Row="1" SelectionMode="Extended" SelectionChanged="RecordingList_SelectionChanged"
+                              ItemContainerStyle="{StaticResource SidebarItemStyle}">
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="vm:RecordingItem">
+                                <StackPanel Padding="0,6">
+                                    <TextBlock Text="{x:Bind Title}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{x:Bind Subtitle}" FontSize="11" Foreground="{ThemeResource LabelBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                </Grid>
+                <Grid Grid.Column="1">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Auto"
+                              VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
+                <Grid x:Name="ComparisonTable" Padding="20,14" RowSpacing="10" MinWidth="600">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <TextBlock x:Name="CompareTitle" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"
+                               Text="Select a recording" />
+                    <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="16">
+                        <CheckBox x:Name="NotableOnlyCheck" Content="Details changed 10%+" IsEnabled="False" Click="NotableOnly_Click"
+                                  ToolTipService.ToolTip="Keep summary statistics; hide detailed statistics that moved less than 10% between the two recordings." />
+                        <TextBlock x:Name="ComparisonCount" VerticalAlignment="Center" FontSize="12" Foreground="{ThemeResource LabelBrush}" />
+                    </StackPanel>
+                    <Grid x:Name="ComparisonHeader" Grid.Row="2" Padding="0,4" BorderBrush="{ThemeResource GridLineBrush}" BorderThickness="0,0,0,1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="120" />
+                            <ColumnDefinition Width="120" />
+                            <ColumnDefinition Width="150" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Metric" FontSize="12" Foreground="{ThemeResource LabelBrush}" />
+                        <TextBlock x:Name="BeforeHeader" Grid.Column="1" Text="Before" FontSize="12" Foreground="{ThemeResource LabelBrush}" HorizontalAlignment="Right" />
+                        <TextBlock x:Name="AfterHeader" Grid.Column="2" Text="After" FontSize="12" Foreground="{ThemeResource LabelBrush}" HorizontalAlignment="Right" />
+                        <TextBlock Grid.Column="3" Text="Change" FontSize="12" Foreground="{ThemeResource LabelBrush}" HorizontalAlignment="Right" />
+                    </Grid>
+                    <ListView x:Name="ComparisonList" Grid.Row="3" SelectionMode="None" IsItemClickEnabled="False">
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem">
+                                <Setter Property="Padding" Value="0" />
+                                <Setter Property="MinHeight" Value="0" />
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="vm:ComparisonItem">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="120" />
+                                        <ColumnDefinition Width="120" />
+                                        <ColumnDefinition Width="150" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{x:Bind Metric}" Margin="{x:Bind RowPadding}" FontSize="13" FontWeight="{x:Bind MetricWeight}" Foreground="{x:Bind MetricBrush}" TextTrimming="CharacterEllipsis"
+                                               ToolTipService.ToolTip="{x:Bind Metric}" />
+                                    <TextBlock Grid.Column="1" Style="{StaticResource CellStyle}" Text="{x:Bind Before}" />
+                                    <TextBlock Grid.Column="2" Style="{StaticResource CellStyle}" Text="{x:Bind After}" />
+                                    <TextBlock Grid.Column="3" Style="{StaticResource CellStyle}" Text="{x:Bind Change}" Foreground="{x:Bind ChangeBrush}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <TextBlock x:Name="RecordingEmptyText" Grid.Row="3" Style="{StaticResource EmptyStateStyle}"
+                               Text="Select a recording, or two to compare." />
+                </Grid>
+                </ScrollViewer>
+                <ScrollViewer Grid.Row="1" x:Name="RecordingEvidence" Visibility="Collapsed" MaxHeight="180"
+                              Padding="20,4,20,10" VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="RecordingReadings" Spacing="8" />
+                </ScrollViewer>
+                </Grid>
+            </Grid>
+            <Grid x:Name="FanControlView" Visibility="Collapsed" Padding="24,16" SizeChanged="FanControlView_SizeChanged">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Grid ColumnSpacing="16" Margin="0,0,0,16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="Fan control" FontSize="24" FontWeight="SemiBold" />
+                        <StackPanel Orientation="Horizontal" Spacing="16">
+                            <TextBlock x:Name="FanControlStatus" Text="Not loaded" />
+                            <TextBlock x:Name="FanControlSummary" Text="Automatic" Foreground="{ThemeResource LabelBrush}" />
+                        </StackPanel>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Top">
+                        <Button x:Name="FanRefresh" Content="Refresh" Click="FanControlsRefresh_Click" />
+                        <Button x:Name="FanRestoreAll" Content="Restore all" Click="FanRestoreAll_Click" />
+                    </StackPanel>
+                </Grid>
+                <ComboBox x:Name="FanTargetPicker" Grid.Row="1" HorizontalAlignment="Stretch" Margin="0,0,0,16"
+                          Visibility="Collapsed" SelectionChanged="FanTarget_SelectionChanged" />
+                <Grid x:Name="FanLayoutGrid" Grid.Row="2" ColumnSpacing="20">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition x:Name="FanDevicesColumn" Width="240" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <ListView x:Name="FanTargets" SelectionMode="Single" HorizontalContentAlignment="Stretch"
+                              SelectionChanged="FanTarget_SelectionChanged" />
+                    <ScrollViewer Grid.Column="1" Padding="0,0,16,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <ContentControl x:Name="FanEditor" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top">
+                            <StackPanel x:Name="FanControlPanel" Spacing="12" MaxWidth="900" />
+                        </ContentControl>
+                    </ScrollViewer>
+                </Grid>
+            </Grid>
+            <!-- Hardware (MainWindow.Hardware.cs) -->
+            <Grid x:Name="LedControlView" Visibility="Collapsed" Padding="24,16" SizeChanged="LedControlView_SizeChanged">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Grid ColumnSpacing="16" Margin="0,0,0,16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="LED control" FontSize="24" FontWeight="SemiBold" />
+                        <TextBlock x:Name="LedControlStatus" Text="Not loaded" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Top">
+                        <Button x:Name="LedRefresh" Content="Refresh" Click="LedRefresh_Click" />
+                        <Button x:Name="LedRelease" Content="Release lighting" Click="LedRelease_Click" />
+                    </StackPanel>
+                </Grid>
+                <ComboBox x:Name="LedTargetPicker" Grid.Row="1" DisplayMemberPath="Name" HorizontalAlignment="Stretch"
+                          Margin="0,0,0,16" Visibility="Collapsed" SelectionChanged="LedTarget_SelectionChanged" />
+                <Grid x:Name="LedLayoutGrid" Grid.Row="2" ColumnSpacing="20">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition x:Name="LedDevicesColumn" Width="220" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <ListView x:Name="LedTargets" SelectionMode="Single" HorizontalContentAlignment="Stretch"
+                              SelectionChanged="LedTarget_SelectionChanged">
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding Name}" TextWrapping="Wrap" Margin="0,6" />
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <ScrollViewer Grid.Column="1" Padding="0,0,16,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <ContentControl x:Name="LedEditor" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top">
+                            <StackPanel x:Name="LedControlsPanel" MaxWidth="1000" Spacing="16" />
+                        </ContentControl>
+                    </ScrollViewer>
+                </Grid>
+            </Grid>
+            <Grid x:Name="HardwareView" Visibility="Collapsed" SizeChanged="DetailView_SizeChanged">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="HardwareSidebarColumn" Width="460" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid BorderBrush="{ThemeResource GridLineBrush}" BorderThickness="0,0,1,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Grid Padding="12,10" ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button Content="Rescan" Style="{StaticResource FlatButtonStyle}" Click="HardwareRescan_Click"
+                                ToolTipService.ToolTip="Read the device list, drivers, memory modules and disks again (also done every 5 minutes)" />
+                        <StackPanel Grid.Column="1" Spacing="6">
+                            <Button x:Name="FanControlsButton" Content="Fan controls" Style="{StaticResource FlatButtonStyle}" Click="FanControls_Click" />
+                            <TextBlock x:Name="HardwareStatus" FontSize="11" Foreground="{ThemeResource LabelBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                       ToolTipService.ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                        </StackPanel>
+                    </Grid>
+                    <ListView x:Name="HardwareList" Grid.Row="1" SelectionMode="Single" SelectionChanged="HardwareList_SelectionChanged"
+                              ItemContainerStyle="{StaticResource SidebarItemStyle}">
+                        <ListView.ItemContainerTransitions>
+                            <TransitionCollection />
+                        </ListView.ItemContainerTransitions>
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="vm:HardwareItem">
+                                <Grid Padding="0,6" ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Ellipse Width="6" Height="6" Fill="{x:Bind DotBrush, Mode=OneWay}" VerticalAlignment="Top" Margin="0,5,0,0" />
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="{x:Bind Category, Mode=OneWay}" FontSize="10" Foreground="{ThemeResource LabelBrush}" />
+                                        <TextBlock Text="{x:Bind Name, Mode=OneWay}" FontSize="13" TextTrimming="CharacterEllipsis"
+                                                   ToolTipService.ToolTip="{x:Bind Name, Mode=OneWay}" />
+                                        <TextBlock Text="{x:Bind Summary, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource LabelBrush}" TextTrimming="CharacterEllipsis"
+                                                   ToolTipService.ToolTip="{x:Bind Summary, Mode=OneWay}" />
+                                        <TextBlock Text="{x:Bind Headline, Mode=OneWay}" FontSize="11" Foreground="{x:Bind HeadlineBrush, Mode=OneWay}"
+                                                   Visibility="{x:Bind HeadlineVisibility, Mode=OneWay}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"
+                                                   ToolTipService.ToolTip="{x:Bind Headline, Mode=OneWay}" />
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                </Grid>
+                <ScrollViewer x:Name="HardwareDetailScroll" Grid.Column="1" Padding="14,12"
+                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+                    <StackPanel Spacing="14">
+                        <StackPanel>
+                            <TextBlock x:Name="HardwareDetailCategory" FontSize="10" Foreground="{ThemeResource LabelBrush}" />
+                            <TextBlock x:Name="HardwareDetailName" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" Text="Reading hardware…" />
+                            <TextBlock x:Name="HardwareDetailSummary" FontSize="12" Foreground="{ThemeResource LabelBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ItemsControl x:Name="HardwareObservationList" Visibility="Collapsed">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:HardwareObservationItem">
+                                    <Grid ColumnSpacing="10" Padding="0,3">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="72" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="{x:Bind Label}" FontSize="10" FontWeight="Bold" Foreground="{x:Bind Brush}" Margin="0,2,0,0" />
+                                        <TextBlock Grid.Column="1" Text="{x:Bind Text}" FontSize="13" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <StackPanel x:Name="HardwareSensorsPanel" Visibility="Collapsed" Spacing="6">
+                            <TextBlock Text="Sensors" FontSize="12" Foreground="{ThemeResource LabelBrush}" />
+                            <ItemsControl x:Name="HardwareReadingList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:HardwareReadingItem">
+                                        <controls:ActivityReadingRow Padding="0,7" BorderBrush="{ThemeResource GridLineBrush}" BorderThickness="0,0,0,1">
+                                            <StackPanel Spacing="5">
+                                                <TextBlock Text="{x:Bind Name}" FontSize="13" TextWrapping="Wrap" />
+                                                <Grid Width="100" Height="16" HorizontalAlignment="Left" Background="Transparent" ToolTipService.ToolTip="{x:Bind SparkTip, Mode=OneWay}">
+                                                    <Polygon Points="{x:Bind SparkFill, Mode=OneWay}" Fill="{x:Bind Brush, Mode=OneWay}" Opacity="0.25" IsHitTestVisible="False" />
+                                                    <Polyline Points="{x:Bind Spark, Mode=OneWay}" Stroke="{x:Bind Brush, Mode=OneWay}" StrokeThickness="1.2" />
+                                                </Grid>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Spacing="3">
+                                                <TextBlock Text="{x:Bind Now, Mode=OneWay}" FontSize="13" FontWeight="SemiBold"
+                                                           TextWrapping="Wrap" Foreground="{x:Bind Brush, Mode=OneWay}" />
+                                                <TextBlock FontSize="11" Foreground="{ThemeResource LabelBrush}" TextWrapping="Wrap"
+                                                           ToolTipService.ToolTip="Since the app started">
+                                                    <Run Text="Min " /><Run Text="{x:Bind Minimum, Mode=OneWay}" />
+                                                    <Run Text="  |  Avg " /><Run Text="{x:Bind Average, Mode=OneWay}" />
+                                                    <Run Text="  |  Max " /><Run Text="{x:Bind Maximum, Mode=OneWay}" />
+                                                </TextBlock>
+                                            </StackPanel>
+                                        </controls:ActivityReadingRow>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                        <StackPanel x:Name="HardwareFactsPanel" Visibility="Collapsed">
+                            <TextBlock Text="Details" FontSize="12" Foreground="{ThemeResource LabelBrush}" Padding="0,4" />
+                            <ItemsControl x:Name="HardwareFactList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:HardwareFactItem">
+                                        <controls:ActivityReadingRow Padding="0,4">
+                                            <TextBlock Text="{x:Bind Name}" FontSize="11" Foreground="{ThemeResource LabelBrush}" TextWrapping="Wrap" />
+                                            <TextBlock Grid.Column="1" Text="{x:Bind Value}" FontSize="13" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                        </controls:ActivityReadingRow>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                        <Expander x:Name="ProcessorPowerPanel" Header="Processor power management (PPM)" Visibility="Collapsed">
+                            <StackPanel Spacing="8">
+                                <TextBlock x:Name="ProcessorPowerStatus" Foreground="{ThemeResource LabelBrush}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                <ItemsControl x:Name="ProcessorPowerSettingsList">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="collectors:ProcessorPowerSetting">
+                                            <Border BorderBrush="{ThemeResource GridLineBrush}" BorderThickness="0,0,0,1" Padding="0,8">
+                                                <StackPanel Spacing="4">
+                                                    <TextBlock Text="{x:Bind Name}" FontSize="13" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                                    <Grid ColumnSpacing="8" RowSpacing="4">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Grid.RowDefinitions>
+                                                            <RowDefinition Height="Auto" />
+                                                            <RowDefinition Height="Auto" />
+                                                        </Grid.RowDefinitions>
+                                                        <TextBlock Text="AC:" Foreground="{ThemeResource LabelBrush}" />
+                                                        <TextBlock Grid.Column="1" Text="{x:Bind AcValue}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                                        <TextBlock Grid.Row="1" Text="Battery:" Foreground="{ThemeResource LabelBrush}" />
+                                                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{x:Bind DcValue}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                                    </Grid>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+            <!-- Windows event log health (MainWindow.Events.cs) -->
+            <Grid x:Name="EventsView" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Grid Padding="16,12" ColumnSpacing="12" BorderBrush="{ThemeResource GridLineBrush}" BorderThickness="0,0,0,1">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="4">
+                        <TextBlock x:Name="EventsHeadline" AutomationProperties.AutomationId="EventsHeadline" Text="Reading Windows event logs…" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock x:Name="EventsStatus" FontSize="11" Foreground="{ThemeResource LabelBrush}" TextWrapping="Wrap" />
+                        <TextBlock x:Name="EventsHistoryWarning" FontSize="12" Foreground="{ThemeResource WarningBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                        <Expander Header="Startup history" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                            <TextBlock x:Name="EventsBootText" FontSize="12" Foreground="{ThemeResource LabelBrush}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                        </Expander>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Top">
+                        <CheckBox x:Name="EventsNoiseToggle" Content="Show routine noise" MinWidth="0" Click="EventsNoise_Click"
+                                  ToolTipService.ToolTip="Entries healthy Windows installs log constantly (DCOM, VBScript, installer chatter). Hidden by default." />
+                        <Button Content="Rescan" Style="{StaticResource FlatButtonStyle}" Click="EventsRescan_Click"
+                                ToolTipService.ToolTip="Re-read the last 7 days of System, Application and Diagnostics-Performance logs. New entries arrive live anyway." />
+                        <Button Content="Event Viewer" Style="{StaticResource FlatButtonStyle}" Tag="eventvwr.msc" Click="Tool_Click" />
+                    </StackPanel>
+                </Grid>
+                <Grid Grid.Row="1">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="2*" MaxWidth="340" />
+                        <ColumnDefinition Width="5*" />
+                    </Grid.ColumnDefinitions>
+                    <ListView x:Name="EventAreaList" AutomationProperties.AutomationId="EventAreaList" SelectionMode="Single" SelectionChanged="EventAreaList_SelectionChanged"
+                              ItemContainerStyle="{StaticResource SidebarItemStyle}"
+                              BorderBrush="{ThemeResource GridLineBrush}" BorderThickness="0,0,1,0">
+                        <ListView.ItemContainerTransitions>
+                            <TransitionCollection />
+                        </ListView.ItemContainerTransitions>
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="vm:EventAreaItem">
+                                <Grid Padding="0,6" ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Ellipse Width="6" Height="6" Fill="{x:Bind DotBrush}" VerticalAlignment="Top" Margin="0,5,0,0" />
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="{x:Bind Name}" FontSize="13" FontWeight="SemiBold" />
+                                        <TextBlock Text="{x:Bind Headline}" FontSize="11" Foreground="{ThemeResource LabelBrush}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{x:Bind Counts}" FontSize="10" Foreground="{ThemeResource LabelBrush}" />
+                                        <ProgressBar Value="{x:Bind SharePercent}" Maximum="100" Height="3" MinHeight="3" Margin="0,6,0,0"
+                                                     Foreground="{x:Bind DotBrush}" Background="{ThemeResource GridLineBrush}"
+                                                     Visibility="{x:Bind ShareVisibility}" ToolTipService.ToolTip="{x:Bind ShareDescription}"
+                                                     AutomationProperties.Name="{x:Bind ShareDescription}" />
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <Grid Grid.Column="1">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock x:Name="EventsListCount" FontSize="11" Foreground="{ThemeResource LabelBrush}" Margin="16,8" TextWrapping="Wrap" />
+                        <ListView Grid.Row="1" x:Name="EventSignatureList" AutomationProperties.AutomationId="EventSignatureList" SelectionMode="Single" SelectionChanged="EventSignatureList_SelectionChanged" Padding="8,0"
+                                  ItemContainerStyle="{StaticResource SidebarItemStyle}">
+                            <ListView.ItemContainerTransitions>
+                                <TransitionCollection />
+                            </ListView.ItemContainerTransitions>
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="vm:EventSignatureItem">
+                                    <controls:ActivityReadingRow Padding="0,8" BorderBrush="{ThemeResource GridLineBrush}" BorderThickness="0,0,0,1">
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Ellipse Width="6" Height="6" Fill="{x:Bind DotBrush}" VerticalAlignment="Top" Margin="0,5,0,0" />
+                                        <StackPanel Grid.Column="1" Spacing="2">
+                                            <TextBlock Text="{x:Bind Source}" FontSize="10" Foreground="{ThemeResource LabelBrush}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{x:Bind Title}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <StackPanel Grid.Column="1" Spacing="2">
+                                            <TextBlock Text="{x:Bind Counts}" FontSize="11" Foreground="{ThemeResource LabelBrush}" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    </controls:ActivityReadingRow>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                        <TextBlock Grid.Row="1" x:Name="EventsListEmpty" Text="No events in this area." Style="{StaticResource EmptyStateStyle}"
+                                   Visibility="Collapsed" IsHitTestVisible="False" />
+                        <ScrollViewer Grid.Row="2" x:Name="EventDetailPanel" MaxHeight="210" Padding="16,10" BorderBrush="{ThemeResource GridLineBrush}" BorderThickness="0,1,0,0"
+                                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <TextBlock x:Name="EventDetailText" FontSize="12" Foreground="{ThemeResource LabelBrush}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                       Text="Select an event to read its latest Windows message." />
+                        </ScrollViewer>
+                    </Grid>
+                </Grid>
+            </Grid>
+            <Grid x:Name="DefenderView" Visibility="Collapsed" />
+            <Grid x:Name="StartupView" Visibility="Collapsed" />
+        </Grid>
+
+        <TextBlock x:Name="StatusText" Grid.Row="5" Grid.ColumnSpan="2" Margin="14,0,14,6" FontSize="11" Foreground="{ThemeResource LabelBrush}" TextTrimming="CharacterEllipsis" />
+    </Grid>
+</Window>

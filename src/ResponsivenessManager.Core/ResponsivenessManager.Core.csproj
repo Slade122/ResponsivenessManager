@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0-windows10.0.26100.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Platforms>x64;ARM64</Platforms>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="3.2.8" />
+    <PackageReference Include="System.Diagnostics.EventLog" Version="11.0.0" />
+    <PackageReference Include="System.Management" Version="11.0.0" />
+    <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="ResponsivenessManager.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Updates\UpdatePathGuard.cs" />
+    <EmbeddedResource Include="Startup\StartupBoot.wprp" />
+    <EmbeddedResource Include="ThirdParty\PawnIO\SmbusPIIX4.bin" />
+    <Content Include="ThirdParty\PawnIO\NOTICE.txt;ThirdParty\PawnIO\COPYING;ThirdParty\PawnIO\source-0.2.11.zip" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

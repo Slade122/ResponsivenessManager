@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WindowsPerformanceRecorder Version="1.0" Author="Responsiveness Manager">
+  <Profiles>
+    <EventCollector Id="DefenderEvents" Name="ResponsivenessManagerDefender">
+      <BufferSize Value="64" />
+      <Buffers Value="32" />
+    </EventCollector>
+    <EventProvider Id="DefenderEngine" Name="0a002690-3839-4e3a-b3b6-96d8df868d99" />
+    <Profile Id="Defender.Light.File" Name="Defender" Description="Defender scan events" LoggingMode="File" DetailLevel="Light">
+      <Collectors>
+        <EventCollectorId Value="DefenderEvents">
+          <EventProviders>
+            <EventProviderId Value="DefenderEngine" />
+          </EventProviders>
+        </EventCollectorId>
+      </Collectors>
+    </Profile>
+  </Profiles>
+</WindowsPerformanceRecorder>

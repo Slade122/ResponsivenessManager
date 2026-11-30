@@ -1,0 +1,84 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>ResponsivenessManager</RootNamespace>
+    <AssemblyName>ResponsivenessManager</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToLowerInvariant())</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <EnableMsixTooling>false</EnableMsixTooling>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Manifest Include="$(ApplicationManifest)" />
+    <Content Include="Services\DefenderScans.wprp" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\AppIcon.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.6.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ResponsivenessManager.Core\ResponsivenessManager.Core.csproj" />
+    <ProjectReference Include="..\ResponsivenessManager.FanWorker\ResponsivenessManager.FanWorker.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\ResponsivenessManager.StartupWorker\ResponsivenessManager.StartupWorker.csproj"
+                      ReferenceOutputAssembly="false" OutputItemType="StartupWorkerAssembly" />
+  </ItemGroup>
+
+  <Target Name="PublishApplicationResourceIndex" AfterTargets="ComputeFilesToPublish">
+    <Error Condition="!Exists('$(ProjectPriFullPath)')" Text="The WinUI application resource index is missing: $(ProjectPriFullPath)" />
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.RelativePath)' == '$(ProjectPriFileName)'" />
+      <ResolvedFileToPublish Include="$(ProjectPriFullPath)" RelativePath="$(ProjectPriFileName)" CopyToPublishDirectory="Always" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="CopyFanWorker" AfterTargets="Build">
+    <MSBuild Projects="..\ResponsivenessManager.FanWorker\ResponsivenessManager.FanWorker.csproj"
+             Targets="GetTargetPath" Properties="Configuration=$(Configuration);Platform=$(Platform);RuntimeIdentifier=$(RuntimeIdentifier)">
+      <Output TaskParameter="TargetOutputs" ItemName="FanWorkerAssembly" />
+    </MSBuild>
+    <ItemGroup>
+      <FanWorkerFile Include="@(FanWorkerAssembly)" />
+      <FanWorkerFile Include="@(FanWorkerAssembly->'%(RootDir)%(Directory)%(Filename).exe')" />
+      <FanWorkerFile Include="@(FanWorkerAssembly->'%(RootDir)%(Directory)%(Filename).deps.json')" />
+      <FanWorkerFile Include="@(FanWorkerAssembly->'%(RootDir)%(Directory)%(Filename).runtimeconfig.json')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(FanWorkerFile)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="PublishFanWorker" AfterTargets="ComputeFilesToPublish" DependsOnTargets="CopyFanWorker">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'%(ResolvedFileToPublish.RelativePath)' == 'ResponsivenessManager.FanWorker.exe' Or '%(ResolvedFileToPublish.RelativePath)' == 'ResponsivenessManager.FanWorker.dll' Or '%(ResolvedFileToPublish.RelativePath)' == 'ResponsivenessManager.FanWorker.deps.json' Or '%(ResolvedFileToPublish.RelativePath)' == 'ResponsivenessManager.FanWorker.runtimeconfig.json'" />
+      <ResolvedFileToPublish Include="@(FanWorkerFile)" RelativePath="%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+  <Target Name="CopyStartupWorker" AfterTargets="Build">
+    <Error Condition="'@(StartupWorkerAssembly)' == ''" Text="The built startup worker was not resolved." />
+    <ItemGroup>
+      <StartupWorkerFile Include="@(StartupWorkerAssembly)" />
+      <StartupWorkerFile Include="@(StartupWorkerAssembly->'%(RootDir)%(Directory)%(Filename).exe')" />
+      <StartupWorkerFile Include="@(StartupWorkerAssembly->'%(RootDir)%(Directory)%(Filename).deps.json')" />
+      <StartupWorkerFile Include="@(StartupWorkerAssembly->'%(RootDir)%(Directory)%(Filename).runtimeconfig.json')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(StartupWorkerFile)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="PublishStartupWorker" AfterTargets="ComputeFilesToPublish" DependsOnTargets="CopyStartupWorker">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'%(ResolvedFileToPublish.RelativePath)' == 'ResponsivenessManager.StartupWorker.exe' Or '%(ResolvedFileToPublish.RelativePath)' == 'ResponsivenessManager.StartupWorker.dll' Or '%(ResolvedFileToPublish.RelativePath)' == 'ResponsivenessManager.StartupWorker.deps.json' Or '%(ResolvedFileToPublish.RelativePath)' == 'ResponsivenessManager.StartupWorker.runtimeconfig.json'" />
+      <ResolvedFileToPublish Include="@(StartupWorkerFile)" RelativePath="%(Filename)%(Extension)" CopyToPublishDirectory="Always" />
+    </ItemGroup>
+  </Target>
+</Project>
