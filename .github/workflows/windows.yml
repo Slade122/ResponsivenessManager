@@ -52,6 +52,7 @@ jobs:
             'WindowsNetworkTests.NativeInterfacesMatchWindowsManagedIdentityAndProvideConfigurationWithoutTrafficProbes',
             'WindowsStorageTests.NativeReadOnlyInventoryMapsLocalVolumesAndKeepsDeviceIdentity',
             'ResourceMonitorTests.Live',
+            'ProcessInspectorTests.HandleNamesAreResolvedOnlyForTheRequestedPage',
             # Native thread wait probing and opt-in elevated TTD recorder integration.
             'WaitChainTests.NativeWaitProbeIsBoundedAndDoesNotInventAHealthyApp',
             'WaitChainTests.NativeWaitChainFindsAnIsolatedMutexDependency',
