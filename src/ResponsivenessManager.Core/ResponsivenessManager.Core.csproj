@@ -18,6 +18,8 @@
     <InternalsVisibleTo Include="ResponsivenessManager.Tests" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Updates\UpdatePathGuard.cs" />
+    <EmbeddedResource Include="Updates\UpdateTransaction.cs" />
     <EmbeddedResource Include="Startup\StartupBoot.wprp" />
     <EmbeddedResource Include="ThirdParty\PawnIO\SmbusPIIX4.bin" />
     <Content Include="ThirdParty\PawnIO\NOTICE.txt;ThirdParty\PawnIO\COPYING;ThirdParty\PawnIO\source-0.2.11.zip" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

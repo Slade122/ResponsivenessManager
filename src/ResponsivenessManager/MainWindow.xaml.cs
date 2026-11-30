@@ -123,6 +123,7 @@ public sealed partial class MainWindow : Window
     {
         symbolConfiguration = settings.Symbols;
         InitializeComponent();
+        InitializeUpdates();
         SettingsMenuItem.KeyboardAccelerators.Add(new KeyboardAccelerator
         {
             Modifiers = Windows.System.VirtualKeyModifiers.Control,

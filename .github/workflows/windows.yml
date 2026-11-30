@@ -19,8 +19,29 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.4'
+          cache-dependency-path: src/FrameOverlay/go.mod
       - name: Build solution
         run: dotnet build ResponsivenessManager.slnx --configuration Release
+      - name: Test and build FrameOverlay with manager protocol
+        shell: pwsh
+        run: |
+          $env:FRAMEOVERLAY_CONTRACT_FIXTURE = Join-Path $env:RUNNER_TEMP 'overlay-contract.json'
+          dotnet test tests/ResponsivenessManager.Tests/ResponsivenessManager.Tests.csproj `
+            --configuration Release -p:Platform=x64 --filter 'FullyQualifiedName~PipeExportsOverlayContractWithNumericGpuIdentity'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location src/FrameOverlay
+          try {
+            go test ./...
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            go build -trimpath '-ldflags=-H=windowsgui' -o (Join-Path $env:RUNNER_TEMP 'FrameOverlay.exe') .
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+            Remove-Item Env:\FRAMEOVERLAY_CONTRACT_FIXTURE -ErrorAction SilentlyContinue
+          }
       - name: Hosted deterministic suite (native and hardware exclusions)
         shell: pwsh
         run: |
@@ -81,6 +102,10 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.4'
+          cache-dependency-path: src/FrameOverlay/go.mod
       - name: Publish framework-dependent x64 application
         shell: pwsh
         run: |
@@ -93,6 +118,21 @@ jobs:
             -p:IncludeSourceRevisionInInformationalVersion=false `
             --output "$env:RUNNER_TEMP/publish"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build FrameOverlay
+        shell: pwsh
+        run: |
+          $publish = Join-Path $env:RUNNER_TEMP 'publish'
+          Push-Location src/FrameOverlay
+          try {
+            go build -trimpath '-ldflags=-H=windowsgui' -o (Join-Path $publish 'FrameOverlay.exe') .
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $modules = @(go list -m -f '{{if not .Main}}{{.Path}}@{{.Version}}{{end}}' all | Where-Object { $_ })
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($modules.Count -ne 0) { throw 'Unexpected Go modules; update source and license notices.' }
+          } finally {
+            Pop-Location
+          }
+          Copy-Item -LiteralPath 'src/ResponsivenessManager.Core/ThirdParty/Go' -Destination (Join-Path $publish 'ThirdParty/Go') -Recurse -Force
       - name: Package and verify
         shell: pwsh
         run: |
@@ -101,6 +141,7 @@ jobs:
           Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $publish 'LICENSE') -ErrorAction Stop
           $required = @(
             'ResponsivenessManager.exe',
+            'FrameOverlay.exe',
             'ResponsivenessManager.dll',
             'ResponsivenessManager.deps.json',
             'ResponsivenessManager.runtimeconfig.json',
@@ -119,7 +160,10 @@ jobs:
             'LICENSE',
             'ThirdParty/PawnIO/NOTICE.txt',
             'ThirdParty/PawnIO/COPYING',
-            'ThirdParty/PawnIO/source-0.2.11.zip'
+            'ThirdParty/PawnIO/source-0.2.11.zip',
+            'ThirdParty/Go/NOTICE.txt',
+            'ThirdParty/Go/go/LICENSE',
+            'ThirdParty/Go/go/PATENTS'
           )
           $required += $notices
           foreach ($file in $required) {
@@ -195,7 +239,7 @@ jobs:
           $zip = Join-Path $env:RUNNER_TEMP 'ResponsivenessManager-win-x64.zip'
           gh release create $env:GITHUB_REF_NAME `
             $zip --draft --verify-tag --title $env:GITHUB_REF_NAME --generate-notes `
-            --notes 'Requires Microsoft .NET 11 Desktop Runtime for Windows x64: https://dotnet.microsoft.com/download/dotnet/11.0 . Windows App SDK is included.'
+            --notes 'Binaries are unsigned. Requires Microsoft .NET 11 Desktop Runtime for Windows x64: https://dotnet.microsoft.com/download/dotnet/11.0. Windows App SDK is included. Automatic updates require an administrator-protected installation folder.'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $expected = 'sha256:' + (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
           $digest = $null

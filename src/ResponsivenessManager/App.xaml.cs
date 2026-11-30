@@ -38,7 +38,27 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        try
+        {
+            if (Core.Updates.UpdateInstaller.StartPendingRecovery(AppContext.BaseDirectory))
+            {
+                Exit();
+                return;
+            }
+        }
+        catch (Exception exception)
+        {
+            LogCrash(exception);
+            RecoveryMessage(IntPtr.Zero, "An interrupted update could not be recovered automatically.\n\n" +
+                exception.Message + "\n\nUse recover.ps1 from the protected update job in a trusted administrator PowerShell session. " +
+                "The app will not continue with a potentially mixed installation.", "Responsiveness Manager recovery", 0x10);
+            Exit();
+            return;
+        }
         window = new MainWindow();
         window.Activate();
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, EntryPoint = "MessageBoxW")]
+    private static extern int RecoveryMessage(IntPtr window, string text, string title, uint type);
 }

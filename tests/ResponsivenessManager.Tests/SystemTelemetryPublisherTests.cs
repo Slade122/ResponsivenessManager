@@ -134,6 +134,27 @@ public sealed class SystemTelemetryPublisherTests
     }
 
     [Fact]
+    public async Task PipeExportsOverlayContractWithNumericGpuIdentity()
+    {
+        var name = $"ResponsivenessManager.Tests.{Guid.NewGuid():N}";
+        using var publisher = new SystemTelemetryPublisher(name);
+        var gpu = new WindowsGpuSample(new(2, "GPU", 8L << 30, 0, "AMD", null), 0,
+            new Dictionary<string, double?>(), 0, 0);
+        var snapshot = Snapshot(new() { SnapshotUptimeMs = 9000, MemoryAvailable = true, MemoryUsedGB = 12 })
+            with { GpuAdapters = [gpu] };
+        publisher.Publish(snapshot);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        await using var client = new NamedPipeClientStream(".", name, PipeDirection.In, PipeOptions.Asynchronous);
+        await client.ConnectAsync(timeout.Token);
+        using var reader = new StreamReader(client);
+        var line = (await reader.ReadLineAsync(timeout.Token))!;
+        using var json = JsonDocument.Parse(line);
+        Assert.Equal(2UL, json.RootElement.GetProperty("gpuAdapterLuid").GetUInt64());
+        var path = Environment.GetEnvironmentVariable("FRAMEOVERLAY_CONTRACT_FIXTURE");
+        if (!string.IsNullOrEmpty(path)) await File.WriteAllTextAsync(path, line, timeout.Token);
+    }
+
+    [Fact]
     public async Task NonReadingClientCannotBlockPublishingOrShutdown()
     {
         var name = $"ResponsivenessManager.Tests.{Guid.NewGuid():N}";
