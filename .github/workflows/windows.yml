@@ -112,7 +112,7 @@ jobs:
             'ResponsivenessManager.StartupWorker.dll',
             'ResponsivenessManager.StartupWorker.deps.json',
             'ResponsivenessManager.StartupWorker.runtimeconfig.json',
-            'resources.pri'
+            'ResponsivenessManager.pri'
           )
           $notices = @(
             'LICENSE',
