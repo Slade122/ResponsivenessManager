@@ -14,13 +14,21 @@ public sealed class InterruptConfigurationTests(ITestOutputHelper output)
     [Theory]
     [InlineData(1UL, "core 0")]
     [InlineData(15UL, "cores 0–3")]
+    [InlineData(60UL, "cores 2–5")]
     [InlineData(0b110101UL, "cores 0, 2, 4–5")]
     [InlineData(0x8000000000000000UL, "core 63")]
     [InlineData(ulong.MaxValue, "all cores")]
     [InlineData(0UL, "core chosen by Windows")]
     [InlineData(null, "core chosen by Windows")]
     public void AffinityFormatsAllocatedLogicalProcessorRanges(ulong? affinity, string expected) =>
-        Assert.Equal(expected, Device(affinity).AffinityText);
+        Assert.Equal(IsAllCores(affinity) ? "all cores" : expected, Device(affinity).AffinityText);
+
+    private static bool IsAllCores(ulong? affinity)
+    {
+        var processors = Math.Min(Environment.ProcessorCount, 64);
+        var all = processors == 64 ? ulong.MaxValue : (1UL << processors) - 1;
+        return affinity == all;
+    }
 
     [Fact]
     public void RequestedAffinityIsNotMisrepresentedAsActualAllocation()
@@ -35,9 +43,10 @@ public sealed class InterruptConfigurationTests(ITestOutputHelper output)
     [Fact]
     public void SummaryFormatsMsiCountsPriorityAndSharedLine()
     {
-        Assert.Equal("MSI, 4 messages, cores 0–3, normal priority", Device(15, priority: "normal").Summary);
-        Assert.Equal("MSI, 1 message, core 0 only", Device(1, messages: 1).Summary);
-        Assert.Equal("Line-based IRQ 16 (shared), core 0 only",
+        Assert.Equal($"MSI, 4 messages, {(IsAllCores(15) ? "all cores" : "cores 0–3")}, normal priority", Device(15, priority: "normal").Summary);
+        var oneCore = IsAllCores(1) ? "all cores" : "core 0 only";
+        Assert.Equal($"MSI, 1 message, {oneCore}", Device(1, messages: 1).Summary);
+        Assert.Equal($"Line-based IRQ 16 (shared), {oneCore}",
             Device(1, InterruptMode.LineBased, 1, [16], shared: true).Summary);
         Assert.Equal("Interrupt mode unknown, core chosen by Windows", Device(mode: InterruptMode.Unknown).Summary);
         Assert.Equal("Line-based IRQ 0, 8–10, 16, core chosen by Windows", Device(mode: InterruptMode.LineBased, irqs: [16, 10, 0, 9, 8, 8]).Summary);
@@ -53,7 +62,7 @@ public sealed class InterruptConfigurationTests(ITestOutputHelper output)
             Device(1, irqs: [16], id: "d"),
         ]);
         Assert.True(devices[0].SharedLine);
-        Assert.Equal("Line-based IRQ 16 (shared with USB), core 0 only", devices[0].Summary);
+        Assert.Equal($"Line-based IRQ 16 (shared with USB), {(IsAllCores(1) ? "all cores" : "core 0 only")}", devices[0].Summary);
         Assert.True(devices[1].SharedLine);
         Assert.False(devices[2].SharedLine);
         Assert.False(devices[3].SharedLine);
