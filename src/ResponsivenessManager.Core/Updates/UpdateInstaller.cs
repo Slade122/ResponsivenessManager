@@ -8,6 +8,9 @@ namespace ResponsivenessManager.Core.Updates;
 /// <summary>Prepares a detached Windows PowerShell helper. No installed file changes until the parent has exited.</summary>
 public static class UpdateInstaller
 {
+    // Compilation/system-module cold start is separate from the authorization protocol.
+    public const int HelperBootstrapTimeoutSeconds = 90;
+    public const int InstallerReadyTimeoutSeconds = 2 * HelperBootstrapTimeoutSeconds + 15;
     public static string Prepare(string stage, string target, string jobDirectory, string resultPath, CancellationToken cancellationToken = default)
     {
         UpdatePackage.ValidateInstallDirectory(target);
@@ -109,9 +112,11 @@ public static class UpdateInstaller
         StartPendingRecovery(installation, ProtectedUpdateWorkspace.DefaultRoot, TimeSpan.FromSeconds(30));
 
     // Explicit protected root/timeout keep startup handoff tests off real installation/job paths.
-    internal static bool StartPendingRecovery(string installation, string protectedRoot, TimeSpan readinessTimeout)
+    internal static bool StartPendingRecovery(string installation, string protectedRoot, TimeSpan readinessTimeout, TimeSpan? bootstrapTimeout = null)
     {
         if (readinessTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(readinessTimeout));
+        var initializationTimeout = bootstrapTimeout ?? TimeSpan.FromSeconds(HelperBootstrapTimeoutSeconds);
+        if (initializationTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(bootstrapTimeout));
         string job = "";
         var deadline = DateTime.UtcNow.AddSeconds(15);
         while (true)
@@ -138,8 +143,21 @@ public static class UpdateInstaller
             current.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture));
         start.ArgumentList.Add("-StartupToken");
         start.ArgumentList.Add(token);
+        start.RedirectStandardError = true;
         using var worker = Process.Start(start)
             ?? throw new IOException("Could not start standalone update recovery. See " + Path.Combine(job, "RECOVERY.txt"));
+        var diagnostics = new StringBuilder();
+        worker.ErrorDataReceived += (_, args) =>
+        {
+            if (args.Data is null) return;
+            lock (diagnostics)
+            {
+                diagnostics.AppendLine(args.Data);
+                if (diagnostics.Length > 8192) diagnostics.Remove(0, diagnostics.Length - 8192);
+            }
+        };
+        worker.BeginErrorReadLine();
+        string DiagnosticText() { lock (diagnostics) return diagnostics.ToString(); }
         try
         {
             File.WriteAllText(attempt + ".worker", JsonSerializer.Serialize(new
@@ -154,9 +172,13 @@ public static class UpdateInstaller
                 while (true)
                 {
                     if (worker.HasExited)
-                        throw new IOException($"Recovery helper exited before startup handoff completed (exit code {worker.ExitCode}). See {Path.Combine(job, "RECOVERY.txt")}");
-                    if (elapsed.Elapsed >= readinessTimeout)
-                        throw new IOException($"Recovery helper startup acknowledgment timed out ({phase}). No recovery was authorized. See {Path.Combine(job, "RECOVERY.txt")}");
+                    {
+                        worker.WaitForExit(200); // Never wait indefinitely for an inherited stderr pipe.
+                        throw new IOException($"Recovery helper exited before startup handoff completed (exit code {worker.ExitCode}, phase {phase}). See {Path.Combine(job, "RECOVERY.txt")}\n{DiagnosticText()}");
+                    }
+                    var budget = phase == "bootstrapped" ? initializationTimeout : readinessTimeout;
+                    if (elapsed.Elapsed >= budget)
+                        throw new IOException($"Recovery helper startup acknowledgment timed out ({phase}). No recovery was authorized. See {Path.Combine(job, "RECOVERY.txt")}\n{DiagnosticText()}");
                     var path = attempt + "." + phase;
                     if (File.Exists(path))
                     {
@@ -164,7 +186,8 @@ public static class UpdateInstaller
                         {
                             using var acknowledgment = UpdatePathGuard.LockPath(path, true, true);
                             var value = File.ReadAllText(path);
-                            if ((value == identity + ":recover" || value == identity + ":continue") &&
+                            if (phase == "bootstrapped" && value == identity) return value;
+                            if (phase != "bootstrapped" && (value == identity + ":recover" || value == identity + ":continue") &&
                                 (expected is null || value == expected)) return value;
                         }
                         catch (Exception exception) when (UpdateTransaction.IsSharingViolation(exception)) { }
@@ -172,6 +195,8 @@ public static class UpdateInstaller
                     Thread.Sleep(50);
                 }
             }
+            WaitForAcknowledgment("bootstrapped");
+            elapsed.Restart();
             var decision = WaitForAcknowledgment("ready");
             File.WriteAllText(attempt + ".request", identity);
             WaitForAcknowledgment("accepted", decision);
@@ -205,8 +230,14 @@ public static class UpdateInstaller
         return "param([switch]$Recover = $" + (recover ? "true" : "false") +
             ", [int]$WatchProcess = 0, [string]$WatchStarted = '', " +
             "[ValidatePattern('^[0-9a-f]{32}$')][string]$StartupToken = '')\n" +
+            "function Write-HelperTrace([string] $phase) { $line = '[{0:o}] helper {1}: {2}' -f [DateTime]::UtcNow, $PID, $phase; " +
+            "try { [Console]::Error.WriteLine($line) } catch { }; " +
+            "if ($script:helperTracePath) { try { [IO.File]::AppendAllText($script:helperTracePath, $line + [Environment]::NewLine) } catch { } } }\n" +
+            "Write-HelperTrace 'compile-start'\n" +
             "$guardSource = @'\n" + source + "\n'@\nAdd-Type -TypeDefinition $guardSource " +
-            "-ReferencedAssemblies 'System.dll','System.Core.dll','System.Xml.dll','System.Runtime.Serialization.dll' -ErrorAction Stop\n" + ScriptBody;
+            "-ReferencedAssemblies 'System.dll','System.Core.dll','System.Xml.dll','System.Runtime.Serialization.dll' -ErrorAction Stop\n" +
+            "Write-HelperTrace 'compile-complete'\n" +
+            ScriptBody.Replace("__BOOTSTRAP_TIMEOUT__", HelperBootstrapTimeoutSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
     private const string ScriptBody = """
@@ -214,6 +245,13 @@ public static class UpdateInstaller
         $jobGuard = [ResponsivenessManager.Core.Updates.UpdatePathGuard]::LockBoundary($PSScriptRoot)
         $planGuard = [ResponsivenessManager.Core.Updates.UpdatePathGuard]::LockPath((Join-Path $PSScriptRoot 'plan.json'), $true, $true)
         $plan = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'plan.json') -Raw | ConvertFrom-Json
+        # Disk diagnostics start only AFTER the job and immutable plan are protected and verified.
+        $script:helperTracePath = Join-Path $PSScriptRoot ('helper-' + $PID + '.log')
+        Write-HelperTrace 'protected-inputs-verified'
+        if ($StartupToken) {
+            # This is initialization progress, NOT readiness or permission to modify installed files.
+            [IO.File]::WriteAllText((Join-Path $PSScriptRoot ('startup-' + $StartupToken + '.bootstrapped')), $PID.ToString([Globalization.CultureInfo]::InvariantCulture))
+        }
         $transaction = $null
         $exited = $false
         $installed = $false
@@ -248,6 +286,7 @@ public static class UpdateInstaller
             if (Test-StartupCancelled) { return $false }
             # Called only after compilation, plan, installation and recovery-script guards succeed.
             [IO.File]::WriteAllText(($attempt + '.ready'), $acknowledgment)
+            Write-HelperTrace ('startup-ready ' + $acknowledgment)
             foreach ($phase in @('request', 'authorized')) {
                 while ($true) {
                     if ((Test-StartupCancelled) -or [DateTime]::UtcNow -gt $deadline) { return $false }
@@ -347,9 +386,10 @@ public static class UpdateInstaller
                 $start.EnvironmentVariables[$name] = [Environment]::GetEnvironmentVariable($name)
             }
             $watchdog = [Diagnostics.Process]::Start($start)
+            Write-HelperTrace ('watchdog-launched ' + $watchdog.Id)
             [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'watchdog-id'), $watchdog.Id.ToString())
             [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'watchdog-started'), $watchdog.StartTime.ToUniversalTime().Ticks.ToString())
-            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+            $deadline = [DateTime]::UtcNow.AddSeconds(__BOOTSTRAP_TIMEOUT__)
             while (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'watchdog-ready'))) {
                 if ($watchdog.HasExited -or [DateTime]::UtcNow -gt $deadline) {
                     throw 'The independent recovery watchdog did not become ready. No application files were changed.'
@@ -359,6 +399,7 @@ public static class UpdateInstaller
             $watchdog.Dispose()
         }
         try {
+            Write-HelperTrace 'target-validation-start'
             if ($StartupToken) {
                 # Full validation is serialized by OpenStartupRecovery's transaction lock.
                 $targetGuard = [ResponsivenessManager.Core.Updates.UpdatePathGuard]::LockPath($plan.Target, $true, $false)
@@ -421,6 +462,7 @@ public static class UpdateInstaller
             Start-Watchdog
             # Ready is written only while both processes hold their path/artifact guards.
             [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'ready'), 'ready')
+            Write-HelperTrace 'installer-ready'
             $deadline = [DateTime]::UtcNow.AddMilliseconds(120000)
             while (-not (Test-ParentExited)) {
                 if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'cancel')) {

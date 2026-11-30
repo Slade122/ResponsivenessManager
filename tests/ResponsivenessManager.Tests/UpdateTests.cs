@@ -18,13 +18,23 @@ public sealed class UpdateTests : IDisposable
     private static readonly Uri DownloadUri = new("https://github.com/Slade122/ResponsivenessManager/releases/download/v2.0.0/ResponsivenessManager-win-x64.zip");
     private readonly List<IDisposable> guards = [];
     private readonly List<string> protectedFixtures = [];
+    // Two independently cold Windows PowerShell/C# startups precede installer readiness.
+    private static readonly TimeSpan HelperProcessBudget = TimeSpan.FromSeconds(UpdateInstaller.InstallerReadyTimeoutSeconds + 45);
     private string? resultPath;
 
     public UpdateTests() => Directory.CreateDirectory(root);
     public void Dispose()
     {
         foreach (var guard in guards.AsEnumerable().Reverse()) guard.Dispose();
-        foreach (var fixture in protectedFixtures) Directory.Delete(fixture, true);
+        foreach (var fixture in protectedFixtures)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (true)
+            {
+                try { Directory.Delete(fixture, true); break; }
+                catch (IOException) when (DateTime.UtcNow < deadline) { Thread.Sleep(50); }
+            }
+        }
         Directory.Delete(root, true);
     }
 
@@ -477,21 +487,60 @@ public sealed class UpdateTests : IDisposable
         start.RedirectStandardError = true;
         using var process = Process.Start(start)!;
         var errors = process.StandardError.ReadToEndAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        try { await process.WaitForExitAsync(timeout.Token); }
-        catch { process.Kill(entireProcessTree: true); throw; }
-        Assert.True(process.ExitCode == 0, await errors);
-        var watchdogId = Path.Combine(Path.GetDirectoryName(script)!, "watchdog-id");
-        if (File.Exists(watchdogId))
+        var directory = Path.GetDirectoryName(script)!;
+        using var timeout = new CancellationTokenSource(HelperProcessBudget);
+        try
         {
-            try
-            {
-                using var watchdog = Process.GetProcessById(int.Parse(File.ReadAllText(watchdogId)));
-                await watchdog.WaitForExitAsync(timeout.Token);
-            }
-            catch (ArgumentException) { } // Already reaped.
+            await process.WaitForExitAsync(timeout.Token);
+            Assert.True(process.ExitCode == 0, await errors.WaitAsync(timeout.Token));
+            using var watchdog = OpenFixtureWatchdog(directory);
+            if (watchdog is not null) await watchdog.WaitForExitAsync(timeout.Token);
+        }
+        catch (OperationCanceledException exception)
+        {
+            throw new TimeoutException("Fixture helper exceeded its bounded process budget.\n" + HelperDiagnostics(directory), exception);
+        }
+        finally
+        {
+            await StopFixtureInstallerAndWatchdog(process, directory);
         }
     }
+
+    private static async Task StopFixtureInstallerAndWatchdog(Process installer, string directory)
+    {
+        await StopFixtureProcess(installer, entireProcessTree: true);
+        using var watchdog = OpenFixtureWatchdog(directory);
+        if (watchdog is not null) await StopFixtureProcess(watchdog, entireProcessTree: true);
+    }
+
+    private static Process? OpenFixtureWatchdog(string directory)
+    {
+        var id = Path.Combine(directory, "watchdog-id");
+        var started = Path.Combine(directory, "watchdog-started");
+        if (!File.Exists(id) || !File.Exists(started)) return null;
+        Process? process = null;
+        try
+        {
+            process = Process.GetProcessById(int.Parse(File.ReadAllText(id)));
+            // A PID-only lookup must never kill a recycled, unrelated process.
+            if (process.StartTime.ToUniversalTime().Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture) != File.ReadAllText(started))
+            {
+                process.Dispose();
+                return null;
+            }
+            return process;
+        }
+        catch (ArgumentException) { process?.Dispose(); return null; }
+    }
+
+    private static string HelperDiagnostics(string directory) =>
+        string.Join("\n", Directory.EnumerateFiles(directory, "helper-*.log")
+            .Concat(Directory.EnumerateFiles(directory, "result.json"))
+            .Select(path =>
+            {
+                try { return Path.GetFileName(path) + ":\n" + File.ReadAllText(path); }
+                catch (IOException exception) { return Path.GetFileName(path) + ": diagnostic currently unavailable: " + exception.Message; }
+            }));
 
     private JsonElement Result()
     {
@@ -503,6 +552,48 @@ public sealed class UpdateTests : IDisposable
         UpdateTransaction.Begin(job, target,
             plan["Files"]!.AsArray().Select(file => file!["Path"]!.GetValue<string>()).ToArray(),
             plan["Files"]!.AsArray().Select(file => file!["Hash"]!.GetValue<string>()).ToArray());
+
+    [Fact]
+    public async Task SlowProtectedBootstrapDoesNotConsumeStartupProtocolDeadline()
+    {
+        var fixture = PrepareFixture();
+        var job = fixture.Workspace.DirectoryPath;
+        using (var transaction = BeginTransaction(job, fixture.Target, fixture.Plan))
+            transaction.Install(0, fixture.Stage);
+        Inject(Path.Combine(job, "recover.ps1"), "Add-Type -TypeDefinition $guardSource ",
+            "Start-Sleep -Seconds 6\nAdd-Type -TypeDefinition $guardSource ");
+        try
+        {
+            Assert.True(UpdateInstaller.StartPendingRecovery(fixture.Target, Path.GetDirectoryName(job)!, TimeSpan.FromSeconds(3)));
+            Assert.False(File.Exists(Path.Combine(job, "restarts.txt")));
+            Assert.True(File.Exists(Path.Combine(fixture.Target, UpdateTransaction.MarkerName)));
+        }
+        finally { await CancelStartupWorkers(job); }
+    }
+
+    [Fact]
+    public async Task BootstrapTimeoutIsBoundedAndNeverAuthorizesLateRecovery()
+    {
+        var fixture = PrepareFixture();
+        var job = fixture.Workspace.DirectoryPath;
+        using (var transaction = BeginTransaction(job, fixture.Target, fixture.Plan))
+            transaction.Install(0, fixture.Stage);
+        Inject(Path.Combine(job, "recover.ps1"), "Add-Type -TypeDefinition $guardSource ",
+            "while (-not [IO.File]::Exists([IO.Path]::Combine($PSScriptRoot, ('startup-' + $StartupToken + '.cancel')))) " +
+            "{ [Threading.Thread]::Sleep(25) }\nAdd-Type -TypeDefinition $guardSource ");
+        try
+        {
+            var error = Assert.Throws<IOException>(() => UpdateInstaller.StartPendingRecovery(fixture.Target,
+                Path.GetDirectoryName(job)!, TimeSpan.FromSeconds(3), bootstrapTimeout: TimeSpan.FromMilliseconds(250)));
+            Assert.Contains("timed out (bootstrapped)", error.Message);
+            Assert.Empty(Directory.GetFiles(job, "*.authorized"));
+        }
+        finally { await CancelStartupWorkers(job); }
+        Assert.False(File.Exists(Path.Combine(job, "restarts.txt")));
+        Assert.True(File.Exists(Path.Combine(fixture.Target, UpdateTransaction.MarkerName)));
+        Assert.Equal("new " + UpdatePackage.ExecutableName,
+            File.ReadAllText(Path.Combine(fixture.Target, UpdatePackage.ExecutableName)));
+    }
 
     [Theory]
     [InlineData("ready")]
@@ -529,6 +620,8 @@ public sealed class UpdateTests : IDisposable
             Inject(recovery, "[IO.File]::WriteAllText(($attempt + '.ready'), $acknowledgment)", "# fixture suppresses readiness");
         else if (mode == "no accepted")
             Inject(recovery, "[IO.File]::WriteAllText(($attempt + '.accepted'), $acknowledgment)", "$null = $identity");
+        if (mode is "no ready" or "no accepted")
+            Inject(recovery, "Add-Type -TypeDefinition $guardSource ", "Start-Sleep -Seconds 6\nAdd-Type -TypeDefinition $guardSource ");
         try
         {
             if (mode == "ready")
@@ -539,6 +632,9 @@ public sealed class UpdateTests : IDisposable
                     UpdateInstaller.StartPendingRecovery(fixture.Target, Path.GetDirectoryName(job)!, TimeSpan.FromSeconds(4)));
                 Assert.Contains("Recovery helper", error.Message);
                 Assert.Contains(mode.StartsWith("exits", StringComparison.Ordinal) ? "exited" : "timed out", error.Message);
+                if (mode == "no ready") Assert.Contains("timed out (ready)", error.Message);
+                if (mode == "no accepted") Assert.Contains("timed out (accepted)", error.Message);
+                if (mode == "exits") Assert.Contains("fixture bootstrap failure", error.Message);
             }
             var attempt = Path.ChangeExtension(Assert.Single(Directory.GetFiles(job, "startup-*.worker")), null);
             Assert.Equal(mode == "ready", File.Exists(attempt + ".authorized"));
@@ -571,9 +667,9 @@ public sealed class UpdateTests : IDisposable
             {
                 using var worker = Process.GetProcessById(identity["Id"]!.GetValue<int>());
                 Assert.Equal(identity["Started"]!.GetValue<long>(), worker.StartTime.ToUniversalTime().Ticks);
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(UpdateInstaller.HelperBootstrapTimeoutSeconds + 10));
                 try { await worker.WaitForExitAsync(timeout.Token); }
-                finally { await StopFixtureProcess(worker); }
+                finally { await StopFixtureProcess(worker, entireProcessTree: true); }
             }
             catch (ArgumentException) { } // Already reaped.
         }
@@ -668,7 +764,7 @@ public sealed class UpdateTests : IDisposable
             UpdateInstaller.StartPendingRecovery(fixture.Target, Path.GetDirectoryName(job)!, TimeSpan.FromSeconds(15)));
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var timeout = new CancellationTokenSource(HelperProcessBudget);
             while (!File.Exists(Path.Combine(job, "lookup-paused")))
             {
                 if (startup.IsCompleted) { await startup; Assert.Fail("Startup exited before the lookup barrier."); }
@@ -700,19 +796,54 @@ public sealed class UpdateTests : IDisposable
 
     private static async Task WaitForCheckpoint(Process process, string directory)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        while (!File.Exists(Path.Combine(directory, "checkpoint")))
+        using var timeout = new CancellationTokenSource(HelperProcessBudget);
+        try
         {
-            Assert.False(process.HasExited, File.Exists(Path.Combine(directory, "result.json"))
-                ? File.ReadAllText(Path.Combine(directory, "result.json")) : "Worker exited before checkpoint.");
-            await Task.Delay(50, timeout.Token);
+            while (!File.Exists(Path.Combine(directory, "checkpoint")))
+            {
+                Assert.False(process.HasExited, "Worker exited before checkpoint.\n" + HelperDiagnostics(directory));
+                await Task.Delay(50, timeout.Token);
+            }
         }
+        catch (OperationCanceledException exception) { throw new TimeoutException("Worker never reached checkpoint.\n" + HelperDiagnostics(directory), exception); }
     }
 
-    private static async Task StopFixtureProcess(Process process)
+    private static async Task StopFixtureProcess(Process process, bool entireProcessTree = false)
     {
-        if (!process.HasExited) process.Kill(entireProcessTree: false);
+        try { if (!process.HasExited) process.Kill(entireProcessTree); }
+        catch (InvalidOperationException) when (process.HasExited) { }
         await process.WaitForExitAsync();
+    }
+
+    [Fact]
+    public async Task FixtureCleanupReapsWatchdogEvenBeforeCheckpointAndReadiness()
+    {
+        var fixture = PrepareFixture();
+        var job = fixture.Workspace.DirectoryPath;
+        // Model the hosted failure: installer is waiting on a watchdog still bootstrapping.
+        Inject(Path.Combine(job, "recover.ps1"), "Add-Type -TypeDefinition $guardSource ",
+            "while ($true) { [Threading.Thread]::Sleep(100) }\nAdd-Type -TypeDefinition $guardSource ");
+        using var installer = Process.Start(UpdateInstaller.CreateStartInfo(fixture.Script))!;
+        Process? watchdog = null;
+        try
+        {
+            using var timeout = new CancellationTokenSource(HelperProcessBudget);
+            while (!File.Exists(Path.Combine(job, "watchdog-started")))
+            {
+                Assert.False(installer.HasExited, HelperDiagnostics(job));
+                await Task.Delay(50, timeout.Token);
+            }
+            watchdog = OpenFixtureWatchdog(job);
+            Assert.NotNull(watchdog);
+            Assert.False(watchdog.HasExited);
+            Assert.False(File.Exists(Path.Combine(job, "ready")));
+            Assert.False(File.Exists(Path.Combine(job, "checkpoint")));
+        }
+        finally { await StopFixtureInstallerAndWatchdog(installer, job); }
+        Assert.True(installer.HasExited);
+        Assert.NotNull(watchdog);
+        Assert.True(watchdog.HasExited);
+        watchdog.Dispose();
     }
 
     [Theory]
@@ -762,8 +893,8 @@ public sealed class UpdateTests : IDisposable
         }
         finally
         {
-            await StopFixtureProcess(installer);
-            if (watchdog is not null) { await StopFixtureProcess(watchdog); watchdog.Dispose(); }
+            await StopFixtureInstallerAndWatchdog(installer, job);
+            watchdog?.Dispose();
         }
     }
 
@@ -1013,7 +1144,7 @@ public sealed class UpdateTests : IDisposable
         var directory = Path.GetDirectoryName(fixture.Script)!;
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var timeout = new CancellationTokenSource(HelperProcessBudget);
             while (!File.Exists(Path.Combine(directory, "ready")))
             {
                 if (helper.IsCompleted) { await helper; Assert.Fail("Helper exited without readiness."); }

@@ -182,7 +182,7 @@ public sealed partial class MainWindow
             // No guard-release / executable-script bootstrap race: require the helper's acknowledgement
             // before closing the parent or releasing its immutable-file and ancestor handles.
             var ready = Path.Combine(job, "ready");
-            var deadline = DateTime.UtcNow.AddSeconds(30);
+            var deadline = DateTime.UtcNow.AddSeconds(UpdateInstaller.InstallerReadyTimeoutSeconds);
             while (!File.Exists(ready))
             {
                 if (helper.HasExited)
