@@ -715,7 +715,7 @@ public sealed class ProcessInspectorTests
         var path = Path.GetTempFileName();
         try
         {
-            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var handle = $"0x{file.SafeFileHandle.DangerousGetHandle().ToInt64():X}";
             var identity = CurrentIdentity();
             var inventory = ProcessInspector.Collect(identity, "Handles", null, null, CancellationToken.None);
