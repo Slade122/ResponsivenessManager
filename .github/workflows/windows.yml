@@ -15,12 +15,12 @@ jobs:
   build-test:
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
       - name: Build solution
-        run: dotnet build ResponsivenessManager.slnx --configuration Release -p:Platform=x64
+        run: dotnet build ResponsivenessManager.slnx --configuration Release
       - name: Hosted deterministic suite (native and hardware exclusions)
         shell: pwsh
         run: |
@@ -76,8 +76,8 @@ jobs:
           if ($env:GITHUB_REF_NAME -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
             throw "Release tag must be vMAJOR.MINOR.PATCH with no leading zeroes: $env:GITHUB_REF_NAME"
           }
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
       - name: Publish framework-dependent x64 application
@@ -181,7 +181,7 @@ jobs:
           } finally {
             $archive.Dispose()
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ResponsivenessManager-win-x64
           path: ${{ runner.temp }}/ResponsivenessManager-win-x64.zip
