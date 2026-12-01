@@ -237,9 +237,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'ResponsivenessManager-win-x64.zip'
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $pattern = '(?ms)^## ' + [regex]::Escape($version) + '(?: - [^\r\n]+)?\r?\n(?<notes>.*?)(?=^## |\z)'
+          $notes = [regex]::Match((Get-Content -LiteralPath 'CHANGELOG.md' -Raw), $pattern)
+          if (-not $notes.Success -or [string]::IsNullOrWhiteSpace($notes.Groups['notes'].Value)) {
+            throw "CHANGELOG.md has no release notes for $env:GITHUB_REF_NAME."
+          }
+          $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          Set-Content -LiteralPath $notesPath -Value $notes.Groups['notes'].Value.Trim() -Encoding utf8
           gh release create $env:GITHUB_REF_NAME `
             $zip --draft --verify-tag --title $env:GITHUB_REF_NAME --generate-notes `
-            --notes 'Binaries are unsigned. Requires Microsoft .NET 11 Desktop Runtime for Windows x64: https://dotnet.microsoft.com/download/dotnet/11.0. Windows App SDK is included. Automatic updates require an administrator-protected installation folder.'
+            --notes-file $notesPath
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $expected = 'sha256:' + (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
           $digest = $null

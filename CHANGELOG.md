@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 - 2026-12-01
 
 ### Refresh timing, clearer verdicts, and telemetry reliability
 
@@ -39,6 +39,7 @@ CPU-ready-wait readings still use one-second event-time windows, delayed about
 2-3 seconds to allow trace delivery; a faster refresh does not remove that delay.
 The calculation interval cannot be changed during a session or Defender recording.
 
-Requirements are unchanged: Windows x64 and the Microsoft .NET 11 Desktop Runtime.
+Requirements are unchanged: Windows x64 and the
+[Microsoft .NET 11 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/11.0).
 Windows App SDK is included. Binaries are unsigned; automatic updates require an
 administrator-protected installation folder.
