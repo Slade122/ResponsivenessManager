@@ -10,7 +10,7 @@ public sealed record RecordingMetric(string Group, string Name, double Value, st
 }
 
 /// <summary>
-/// Extracts every recorded per-second statistic into averages, tails and peaks so two recordings can be compared
+/// Extracts recorded sample statistics into averages, tails and peaks so two recordings can be compared
 /// broadly: frames, CPU/GPU limits and temperatures, memory, disk, network, kernel interrupts, file-system filters,
 /// board sensors and each recurring process. Values describe the recording; they are not causes.
 /// </summary>
@@ -64,7 +64,7 @@ public static class RecordingMetrics
         Add(Responsiveness, "Foreground UI response", frames.Select(frame => frame.TargetUiMs), "ms", "0.0", false, p95: true, peak: true);
         Add(Responsiveness, "Timer wake delay", frames.Select(frame => frame.WakeLatencyMs), "ms", "0.00", false, p95: true, peak: true);
         metrics.Add(new(Responsiveness, "Samples with a recorded hung window",
-            frames.Count(frame => frame.Evidence?.Processes.Any(process => process.Hung) == true), "", "0", false));
+            frames.Count(frame => frame.Evidence?.Processes.Any(process => process.Hung) == true), "", "0"));
 
         const string Cpu = "CPU";
         Add(Cpu, "Total CPU", frames.Select(frame => (double?)frame.MachineCpuPercent), "%", "0.0", false, p95: true, peak: true);
@@ -75,7 +75,7 @@ public static class RecordingMetrics
         var throttled = systems.Where(s => s is { CpuPerformanceLimitFlagsAvailable: true }).ToArray();
         if (throttled.Length > 0)
         {
-            metrics.Add(new(Cpu, "Samples with a performance limit flag", throttled.Count(s => s!.CpuPerformanceLimitFlags != 0), "", "0", false));
+            metrics.Add(new(Cpu, "Samples with a performance limit flag", throttled.Count(s => s!.CpuPerformanceLimitFlags != 0), "", "0"));
         }
 
         Add(Cpu, "Temperature", System(s => s.CpuTemperatureAvailable, s => s.CpuTemperatureCelsius), "°C", "0.0", false, peak: true);
@@ -171,11 +171,14 @@ public static class RecordingMetrics
             "ms", "0.00", false, p95: true, peak: true);
 
         const string Kernel = "Kernel & drivers";
+        var driverFrames = WindowSamples(frames, evidence => evidence?.KernelDriverWindowEndTicks).ToArray();
+        var filterFrames = WindowSamples(frames, evidence => evidence?.FilterWindowEndTicks).ToArray();
         Add(Kernel, "Busiest core DPC/ISR", frames.Select(frame => frame.MaxCoreDpcIsrPercent), "%", "0.00", false, p95: true, peak: true);
         Add(Kernel, "Busiest core DPC/ISR (exact)", frames.Select(frame => frame.Evidence?.KernelMaxCoreInterruptPercent), "%", "0.00", false, peak: true);
-        Add(Kernel, "Longest driver interrupt", frames.Select(frame => frame.TopDriverLongestMs), "ms", "0.000", false, p95: true, peak: true);
+        Add(Kernel, "Longest driver interrupt", driverFrames.Select(frame => frame.TopDriverLongestMs), "ms", "0.000", false, p95: true, peak: true);
         metrics.Add(new(Kernel, "Process starts per minute", frames.Sum(frame => frame.Evidence?.Launches?.Count ?? 0) / minutes, "", "0.0"));
-        metrics.Add(new(Kernel, "GPU device creations per minute", frames.Sum(frame => frame.Evidence?.GpuCreations?.Count ?? 0) / minutes, "", "0.0"));
+        metrics.Add(new(Kernel, "GPU device creations per minute",
+            frames.Sum(frame => frame.Evidence?.GpuCreations?.Sum(creation => creation.Devices) ?? 0) / minutes, "", "0.0"));
         var lostCounters = frames.Select(frame => frame.Evidence?.EventsLost).OfType<long>().Where(value => value >= 0).ToArray();
         if (lostCounters.Length > 0)
             metrics.Add(new(Kernel, "Session event-loss counter (peak)", lostCounters.Max(), "", "0", false));
@@ -183,18 +186,21 @@ public static class RecordingMetrics
 
         const string Defender = "Defender (known components)";
         var defenderSamples = frames.Select(frame => frame.Evidence?.Defender).ToArray();
+        var defenderIoSamples = WindowSamples(frames, evidence => evidence?.KernelEventWindowEndTicks).Select(frame => frame.Evidence?.Defender).ToArray();
+        var defenderDriverSamples = driverFrames.Select(frame => frame.Evidence?.Defender).ToArray();
+        var defenderFilterSamples = filterFrames.Select(frame => frame.Evidence?.Defender).ToArray();
         Add(Defender, "Process CPU", defenderSamples.Select(sample => sample?.CpuPercent), "%", "0.00", null, peak: true);
-        Add(Defender, "Disk read", defenderSamples.Select(sample => sample?.ReadMBps * 1_048_576),
+        Add(Defender, "Disk read", defenderIoSamples.Select(sample => sample?.ReadMBps * 1_048_576),
             "/s", "0", null, peak: true, isData: true);
-        Add(Defender, "Disk write", defenderSamples.Select(sample => sample?.WriteMBps * 1_048_576),
+        Add(Defender, "Disk write", defenderIoSamples.Select(sample => sample?.WriteMBps * 1_048_576),
             "/s", "0", null, peak: true, isData: true);
-        Add(Defender, "Network receive", defenderSamples.Select(sample => sample?.ReceiveMbps * 125_000),
+        Add(Defender, "Network receive", defenderIoSamples.Select(sample => sample?.ReceiveMbps * 125_000),
             "/s", "0", null, peak: true, isData: true);
-        Add(Defender, "Network send", defenderSamples.Select(sample => sample?.SendMbps * 125_000),
+        Add(Defender, "Network send", defenderIoSamples.Select(sample => sample?.SendMbps * 125_000),
             "/s", "0", null, peak: true, isData: true);
-        Add(Defender, "Longest file callback (rolling)", defenderSamples.Select(sample => sample?.LongestFilterMs),
+        Add(Defender, "Longest file callback (rolling)", defenderFilterSamples.Select(sample => sample?.LongestFilterMs),
             "ms", "0.00", null, peak: true);
-        Add(Defender, "Driver DPC/ISR CPU", defenderSamples.Select(sample => sample?.InterruptMsPerSecond / 10 / CpuShare.Processors),
+        Add(Defender, "Driver DPC/ISR CPU", defenderDriverSamples.Select(sample => sample?.InterruptMsPerSecond / 10 / CpuShare.Processors),
             "%", "0.00", null, peak: true);
         foreach (var image in defenderSamples.SelectMany(sample => sample?.Processes ?? [])
             .Select(process => process.Image).Distinct(StringComparer.OrdinalIgnoreCase))
@@ -202,37 +208,41 @@ public static class RecordingMetrics
             var group = $"Defender process: {image}";
             var samples = defenderSamples.Select(sample => sample?.Processes.Where(process =>
                 string.Equals(process.Image, image, StringComparison.OrdinalIgnoreCase)).ToArray()).ToArray();
-            IEnumerable<double?> Values(Func<Analysis.DefenderProcessActivity, double?> select) => samples.Select(processes =>
+            var ioSamples = defenderIoSamples.Select(sample => sample?.Processes.Where(process =>
+                string.Equals(process.Image, image, StringComparison.OrdinalIgnoreCase)).ToArray()).ToArray();
+            static IEnumerable<double?> Values(IEnumerable<Analysis.DefenderProcessActivity[]?> source, Func<Analysis.DefenderProcessActivity, double?> select) => source.Select(processes =>
             {
                 if (processes is not { Length: > 0 }) return (double?)null;
                 var values = processes.Select(select).ToArray();
                 return values.All(value => value is not null) ? values.Sum(value => value!.Value) : (double?)null;
             });
-            Add(group, "CPU", Values(process => process.CpuPercent), "%", "0.00", null, peak: true);
-            Add(group, "Disk read", Values(process => process.ReadMBps * 1_048_576), "/s", "0", null, isData: true);
-            Add(group, "Disk write", Values(process => process.WriteMBps * 1_048_576), "/s", "0", null, isData: true);
-            Add(group, "Network receive", Values(process => process.ReceiveMbps * 125_000), "/s", "0", null, isData: true);
-            Add(group, "Network send", Values(process => process.SendMbps * 125_000), "/s", "0", null, isData: true);
+            Add(group, "CPU", Values(samples, process => process.CpuPercent), "%", "0.00", null, peak: true);
+            Add(group, "Disk read", Values(ioSamples, process => process.ReadMBps * 1_048_576), "/s", "0", null, isData: true);
+            Add(group, "Disk write", Values(ioSamples, process => process.WriteMBps * 1_048_576), "/s", "0", null, isData: true);
+            Add(group, "Network receive", Values(ioSamples, process => process.ReceiveMbps * 125_000), "/s", "0", null, isData: true);
+            Add(group, "Network send", Values(ioSamples, process => process.SendMbps * 125_000), "/s", "0", null, isData: true);
         }
         foreach (var image in defenderSamples.SelectMany(sample => sample?.Drivers ?? [])
             .Select(driver => driver.Image).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var group = $"Defender driver: {image}";
-            var samples = defenderSamples.Select(sample => sample?.Drivers.FirstOrDefault(driver =>
+            var samples = defenderDriverSamples.Select(sample => sample?.Drivers.FirstOrDefault(driver =>
                 string.Equals(driver.Image, image, StringComparison.OrdinalIgnoreCase))).ToArray();
-            Add(group, "Longest file callback (rolling)", samples.Select(driver => driver?.LongestFilterMs),
+            var filterSamples = defenderFilterSamples.Select(sample => sample?.Drivers.FirstOrDefault(driver =>
+                string.Equals(driver.Image, image, StringComparison.OrdinalIgnoreCase))).ToArray();
+            Add(group, "Longest file callback (rolling)", filterSamples.Select(driver => driver?.LongestFilterMs),
                 "ms", "0.00", null, peak: true);
             Add(group, "DPC/ISR CPU", samples.Select(driver => driver?.InterruptMsPerSecond / 10 / CpuShare.Processors),
                 "%", "0.00", null, peak: true);
         }
 
-        var drivers = frames.SelectMany(frame => frame.Evidence?.InterruptDrivers ?? []).GroupBy(driver => driver.Driver, StringComparer.OrdinalIgnoreCase)
+        var drivers = driverFrames.SelectMany(frame => frame.Evidence?.InterruptDrivers ?? []).GroupBy(driver => driver.Driver, StringComparer.OrdinalIgnoreCase)
             .OrderByDescending(group => group.Max(driver => driver.LongestMs)).Take(MaximumDrivers);
         foreach (var driver in drivers)
         {
             var group = $"Driver: {driver.Key}";
-            var samples = frames.Select(frame => (Driver: frame.Evidence?.InterruptDrivers?.FirstOrDefault(item =>
-                string.Equals(item.Driver, driver.Key, StringComparison.OrdinalIgnoreCase)), Seconds: frame.Evidence?.KernelSampleSeconds))
+            var samples = driverFrames.Select(frame => (Driver: frame.Evidence?.InterruptDrivers?.FirstOrDefault(item =>
+                string.Equals(item.Driver, driver.Key, StringComparison.OrdinalIgnoreCase)), Seconds: frame.Evidence?.KernelDriverSampleSeconds ?? frame.Evidence?.KernelSampleSeconds))
                 .Where(item => item.Driver is not null).ToArray();
             Add(group, "Longest DPC/ISR", samples.Select(item => (double?)item.Driver!.LongestMs), "ms", "0.000", false, p95: true, peak: true);
             Add(group, "Aggregate interrupt time", samples.Select(item => item.Seconds is > 0 and var seconds && double.IsFinite(seconds)
@@ -242,7 +252,7 @@ public static class RecordingMetrics
             metrics.Add(new(group, "Samples among longest", samples.Length, "", "0", false));
         }
 
-        foreach (var filter in frames.SelectMany(frame => frame.Evidence?.FileSystemFilters ?? []).GroupBy(row => row.FileName, StringComparer.OrdinalIgnoreCase))
+        foreach (var filter in filterFrames.SelectMany(frame => frame.Evidence?.FileSystemFilters ?? []).GroupBy(row => row.FileName, StringComparer.OrdinalIgnoreCase))
         {
             var group = $"Filter: {filter.Key}";
             Add(group, "Average call", filter.Select(row => row.CallbacksPerSecond > 0 ? (double?)(row.AverageMs * 1000) : null), "µs", "0.0", false);
@@ -275,6 +285,11 @@ public static class RecordingMetrics
             .Select(frame => frame.Evidence!.Processes.GroupBy(process => process.Identity.Name, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase))
             .ToArray();
+        var ioPerSecond = frames.Where(frame => frame.Evidence is not null)
+            .Select(frame => (frame.Evidence!.KernelEventWindowEndTicks,
+                Processes: frame.Evidence.Processes.GroupBy(process => process.Identity.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase)))
+            .ToArray();
         if (perSecond.Length == 0)
         {
             return;
@@ -290,15 +305,19 @@ public static class RecordingMetrics
         {
             var group = ProcessGroupPrefix + name;
             var present = perSecond.Select(second => second.GetValueOrDefault(name)).Where(processes => processes is not null).Select(processes => processes!).ToArray();
+            var seenWindows = new HashSet<long>();
+            var ioPresent = ioPerSecond.Where(second => second.Processes.ContainsKey(name) &&
+                    (second.KernelEventWindowEndTicks is not { } end || seenWindows.Add(end)))
+                .Select(second => second.Processes[name]).ToArray();
             add(group, "CPU", present.Select(p => (double?)p.Sum(process => process.CpuPercent)), "%", "0.0", false, true, true, false, false, false);
             add(group, "Busiest thread", present.Select(p => (double?)CpuShare.ToMachine(p.Max(process => process.BusiestThreadPercent))), "%", "0.00", false, true, false, true, false, false);
             add(group, "GPU", present.Select(p => p.All(process => process.GpuAvailable == true)
                 ? (double?)p.Sum(process => process.GpuPercent) : null), "%", "0", null, true, false, true, false, false);
             add(group, "UI response", present.Select(p => p.Max(process => process.UiResponseMs)), "ms", "0.0", false, true, true, true, false, false);
             add(group, "Hard faults", present.Select(p => (double?)p.Sum(process => process.HardFaultsPerSecond)), "/s", "0", null, true, false, true, false, false);
-            add(group, "Disk latency", present.Select(p => p.Max(process => process.DiskLatencyMs)), "ms", "0.0", false, true, false, true, false, false);
-            add(group, "Disk rate", present.Select(p => SumRate(p, process => ByteUnits.FromMebibytes(process.DiskReadMBps + process.DiskWriteMBps))), "/s", "0", null, true, false, false, false, true);
-            add(group, "Network rate", present.Select(p => SumRate(p, process => ByteUnits.FromMegabits(process.ReceiveMbps + process.SendMbps))), "/s", "0", null, true, false, false, false, true);
+            add(group, "Disk latency", ioPresent.Select(p => p.Max(process => process.DiskLatencyMs)), "ms", "0.0", false, true, false, true, false, false);
+            add(group, "Disk rate", ioPresent.Select(p => SumRate(p, process => ByteUnits.FromMebibytes(process.DiskReadMBps + process.DiskWriteMBps))), "/s", "0", null, true, false, false, false, true);
+            add(group, "Network rate", ioPresent.Select(p => SumRate(p, process => ByteUnits.FromMegabits(process.ReceiveMbps + process.SendMbps))), "/s", "0", null, true, false, false, false, true);
             add(group, "Memory (working set)", present.Select(p => (double?)p.Sum(process => process.WorkingSetBytes)), "", "0", false, true, false, true, false, true);
             add(group, "Private memory", present.Select(p => (double?)p.Sum(process => process.PrivateBytes)), "", "0", false, false, false, true, false, true);
             var hung = present.Count(p => p.Any(process => process.Hung));
@@ -309,6 +328,14 @@ public static class RecordingMetrics
 
             metrics.Add(new(group, "Samples retained", present.Length, "", "0"));
         }
+    }
+
+    private static IEnumerable<RecordingFrame> WindowSamples(IEnumerable<RecordingFrame> frames, Func<RecordingEvidence?, long?> identity)
+    {
+        var seen = new HashSet<long>();
+        foreach (var frame in frames)
+            if (identity(frame.Evidence) is not { } end || seen.Add(end))
+                yield return frame;
     }
 
     private static double? SumRate(ProcessEvidence[] processes, Func<ProcessEvidence, double> total)

@@ -243,10 +243,11 @@ public sealed partial class MainWindow
         if (!fresh || nvml is not null && Math.Abs((snapshot.Time - nvml.Time).TotalSeconds) > 3) nvml = null;
         double? Sensor(string kind, string? name = null) => fresh ? adapter?.Sensors.FirstOrDefault(sensor =>
             sensor.Kind == kind && (name is null || sensor.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) && sensor.Value.HasValue)?.Value : null;
-        var temperature = nvml?.TemperatureCelsius ?? Sensor("Temperature", "GPU Core") ?? Sensor("Temperature");
-        var clock = nvml?.GraphicsClockMHz ?? Sensor("Clock", "GPU Core") ??
+        var temperature = (fresh ? adapter?.PreferSensor("GPU Core", "Temperature", "C", nvml?.TemperatureCelsius)?.Value : null)
+            ?? Sensor("Temperature");
+        var clock = (fresh ? adapter?.PreferSensor("GPU Core", "Clock", "MHz", nvml?.GraphicsClockMHz)?.Value : null) ??
             (fresh ? adapter?.Sensors.FirstOrDefault(sensor => sensor.Kind == "Clock" && sensor.Name.Contains("3D", StringComparison.OrdinalIgnoreCase))?.Value : null);
-        var memoryClock = nvml?.MemoryClockMHz ?? Sensor("Clock", "GPU Memory");
+        var memoryClock = fresh ? adapter?.PreferSensor("GPU Memory", "Clock", "MHz", nvml?.MemoryClockMHz)?.Value : null;
         var power = nvml?.PowerWatts ?? Sensor("Power", "GPU Package") ?? Sensor("Power");
         var powerPercent = Sensor("Load", "GPU Power (% of limit)");
         var fan = Sensor("Fan");

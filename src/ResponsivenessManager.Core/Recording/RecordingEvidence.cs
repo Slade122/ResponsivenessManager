@@ -103,6 +103,11 @@ public sealed record RecordingEvidence(
     public bool DiagnosticCollectionActive { get; init; }
     public EventLogEvidence? EventLog { get; init; }
     public double? KernelSampleSeconds { get; init; }
+    /// <summary>End of the event-time kernel window; null in older recordings.</summary>
+    public long? KernelEventWindowEndTicks { get; init; }
+    public double? KernelDriverSampleSeconds { get; init; }
+    public long? KernelDriverWindowEndTicks { get; init; }
+    public long? FilterWindowEndTicks { get; init; }
     public Collectors.TraceHealth? TraceHealth { get; init; }
     public IReadOnlyList<ProcessLaunchEvidence>? Launches { get; init; }
     public IReadOnlyList<GpuCreationEvidence>? GpuCreations { get; init; }
@@ -177,7 +182,8 @@ public sealed record RecordingEvidence(
             snapshot.System, snapshot.Target?.Frames?.MedianMs, snapshot.Target?.Frames?.WorstMs,
             [
                 "GPU allocation accounting is not physical VRAM residency; counter values may be inflated.",
-                "GPU/process I/O coverage flags and drain duration are included in new records; legacy records may lack them.",
+                "GPU/process I/O coverage flags and collection duration are included in new records; legacy records may lack them.",
+                "Kernel event-time windows are delayed; events delivered after the window can make estimates incomplete.",
                 "Kernel and graphics event loss is separate from minifilter and overlay TCP/IP loss. PresentMon internal loss is not established.",
                 "Frame summaries overlap across seconds; they are not independent samples.",
                 "Legacy overlay records lack frame/latency age and swap-chain metadata; their freshness and stream isolation cannot be established retrospectively.",
@@ -192,6 +198,10 @@ public sealed record RecordingEvidence(
             DiagnosticCollectionActive = snapshot.DiagnosticCollectionActive,
             EventLog = snapshot.EventLog,
             KernelSampleSeconds = snapshot.Processes.FirstOrDefault()?.KernelSampleSeconds,
+            KernelEventWindowEndTicks = snapshot.KernelEventWindowEndTicks,
+            KernelDriverSampleSeconds = snapshot.KernelDriverSampleSeconds,
+            KernelDriverWindowEndTicks = snapshot.KernelDriverWindowEndTicks,
+            FilterWindowEndTicks = snapshot.FilterWindowEndTicks,
             Launches = snapshot.Status.KernelTracing ? snapshot.Launches : null,
             GpuCreations = snapshot.Status.KernelTracing ? snapshot.GpuCreations : null,
             InterruptDrivers = snapshot.Status.KernelTracing ? snapshot.InterruptDrivers : null,

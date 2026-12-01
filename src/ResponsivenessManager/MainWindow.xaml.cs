@@ -22,6 +22,11 @@ public sealed partial class MainWindow : Window
     private readonly ObservableCollection<FindingItem> findings = [];
     private readonly ObservableCollection<RecordingItem> recordings = [];
     private readonly ObservableCollection<ComparisonItem> comparison = [];
+    private readonly TargetVerdictDisplay targetVerdictDisplay = new();
+    private readonly UiSnapshotInbox snapshotInbox = new(256);
+    private readonly SnapshotPauseTimeline snapshotPauseTimeline = new();
+    private long uiSnapshotLoss;
+    private long uiSchedulingFailures;
     private AppSettings settings = AppSettings.Load();
     private SymbolSettings? symbolConfiguration;
     private readonly Dictionary<Button, string> headerLabels = [];
@@ -31,6 +36,7 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<int, ObservedStall> observedStalls = [];
     private bool sortDescending = true;
     private MonitorSnapshot? lastSnapshot;
+    private bool lastSnapshotWasPaused;
     private bool closed;
     private bool paused;
     private bool minimized;
@@ -46,7 +52,7 @@ public sealed partial class MainWindow : Window
         if (snapshot.MonotonicMilliseconds < 0 ||
             recentProcesses.Count > 0 && snapshot.MonotonicMilliseconds <= recentProcesses.Last().Milliseconds) return;
         recentProcesses.Enqueue((snapshot.Time, snapshot.MonotonicMilliseconds, snapshot.Processes));
-        while (recentProcesses.Count > 120 ||
+        while (recentProcesses.Count > 256 ||
             recentProcesses.TryPeek(out var oldest) && snapshot.MonotonicMilliseconds - oldest.Milliseconds > 60_000)
             recentProcesses.Dequeue();
     }
@@ -83,6 +89,7 @@ public sealed partial class MainWindow : Window
             return snapshot is not null && sample is not null
                 ? new InspectorSample(snapshot.Time, snapshot.MonotonicMilliseconds, sample) : null;
         }, () => Volatile.Read(ref symbolConfiguration), () => lastSnapshot?.Processes, RecentInspectorSamples(identity));
+        window.SetSampleInterval(settings.SampleIntervalMilliseconds);
         processInspector = window;
         window.Closed += (_, _) => { if (ReferenceEquals(processInspector, window)) processInspector = null; };
         window.Activate();
@@ -149,7 +156,7 @@ public sealed partial class MainWindow : Window
         if (settings.Symbols?.Validate() is { } symbolError)
             Notify("Invalid symbol settings; downloads disabled: " + symbolError);
 
-        engine.SnapshotReady += snapshot => DispatcherQueue.TryEnqueue(() => Apply(snapshot));
+        engine.SnapshotReady += QueueSnapshot;
         engine.RecordingFailed += error => DispatcherQueue.TryEnqueue(() =>
         {
             if (closed) return;
@@ -161,6 +168,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             closed = true;
+            snapshotInbox.Close();
             OverlayController.Quit();
             TtdRecording.Finished -= TtdFinished;
             processInspector?.Close();
@@ -210,17 +218,119 @@ public sealed partial class MainWindow : Window
         await System.IO.WindowsRuntimeStreamExtensions.AsStreamForRead(stream).CopyToAsync(file);
     }
 
-    private void Apply(MonitorSnapshot snapshot)
+    private void QueueSnapshot(MonitorSnapshot snapshot)
     {
-        if (closed)
-        {
-            return;
-        }
+        if (snapshotInbox.Post(snapshot)) ScheduleSnapshotDrain();
+    }
 
-        lastSnapshot = snapshot;
-        RecordRecentProcesses(snapshot);
-        ObserveGraphs(snapshot);
-        ApplyDefenderPerformance(snapshot);
+    private void ScheduleSnapshotDrain()
+    {
+        if (snapshotInbox.TrySchedule(() => DispatcherQueue.TryEnqueue(DrainSnapshots), out var error)) return;
+        if (error is not null) Trace.WriteLine($"UI snapshot scheduling failed: {error}");
+        Trace.WriteLine("UI snapshot scheduling failed; pending samples are retained for the next publish.");
+    }
+
+    private void DrainSnapshots()
+    {
+        if (closed) return;
+        UiSnapshotInbox.Batch? batch = null;
+        var completed = 0;
+        var overflowRecorded = false;
+        try
+        {
+            batch = snapshotInbox.Take(16);
+            uiSchedulingFailures += batch.SchedulingFailures;
+            if (batch.Overflow is { } loss)
+            {
+                RecordUiSnapshotLoss(loss.Count);
+                overflowRecorded = true;
+                graphHistory.AddGap(loss.FirstMilliseconds, loss.FirstTime);
+                foreach (var instrument in resourceInstruments) instrument.AddGap(loss.FirstMilliseconds, loss.FirstTime);
+            }
+
+            var redrawGraph = false;
+            MonitorSnapshot? latest = null;
+            for (var index = 0; index < batch.Snapshots.Count; index++)
+            {
+                var snapshot = batch.Snapshots[index];
+                try
+                {
+                    if (!snapshotPauseTimeline.TryClassify(snapshot.MonotonicMilliseconds, out var samplePaused))
+                    {
+                        // Pause boundaries could no longer be reconstructed; do not pretend
+                        // this sample belongs to an active display interval.
+                        RecordUiSnapshotLoss(1);
+                        foreach (var instrument in resourceInstruments)
+                            instrument.AddGap(snapshot.MonotonicMilliseconds, snapshot.Time);
+                        samplePaused = true;
+                    }
+                    lastSnapshot = latest = snapshot;
+                    lastSnapshotWasPaused = samplePaused;
+                    RecordRecentProcesses(snapshot);
+                    redrawGraph |= ObserveGraphs(snapshot);
+                    ObserveDefenderPerformance(snapshot, samplePaused);
+                    TrackAverageCpu(snapshot);
+                    if (!samplePaused)
+                    {
+                        ObserveVerdict(snapshot);
+                        ApplyResources(snapshot, render: !paused && index == batch.Snapshots.Count - 1);
+                    }
+                }
+                catch (Exception exception)
+                {
+                    Trace.WriteLine($"UI snapshot observation failed: {exception}");
+                    RecordUiSnapshotLoss(1);
+                    graphHistory.AddGap(snapshot.MonotonicMilliseconds, snapshot.Time);
+                    foreach (var instrument in resourceInstruments)
+                        instrument.AddGap(snapshot.MonotonicMilliseconds, snapshot.Time);
+                }
+                finally { completed = index + 1; }
+            }
+
+            if (latest is not null)
+            {
+                try { RenderLatestSnapshot(latest, redrawGraph, lastSnapshotWasPaused); }
+                catch (Exception exception)
+                {
+                    Trace.WriteLine($"UI snapshot rendering failed: {exception}");
+                    RecordUiSnapshotLoss(1);
+                }
+            }
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"UI snapshot drain failed: {exception}");
+            if (batch is not null)
+            {
+                if (!overflowRecorded && batch.Overflow is { } loss) RecordUiSnapshotLoss(loss.Count);
+                RecordUiSnapshotLoss(batch.Snapshots.Count - completed);
+                if (completed < batch.Snapshots.Count)
+                {
+                    var firstMissing = batch.Snapshots[completed];
+                    try
+                    {
+                        graphHistory.AddGap(firstMissing.MonotonicMilliseconds, firstMissing.Time);
+                        foreach (var instrument in resourceInstruments)
+                            instrument.AddGap(firstMissing.MonotonicMilliseconds, firstMissing.Time);
+                    }
+                    catch (Exception gapError) { Trace.WriteLine($"UI history gap could not be marked: {gapError}"); }
+                }
+            }
+        }
+        finally
+        {
+            if (snapshotInbox.Finish()) ScheduleSnapshotDrain();
+        }
+    }
+
+    private void RecordUiSnapshotLoss(long count)
+    {
+        uiSnapshotLoss += count;
+        if (defenderRecordingActive) defenderCaptureEvidence.NoteLoss(count);
+    }
+
+    private void RenderLatestSnapshot(MonitorSnapshot snapshot, bool redrawGraph, bool samplePaused)
+    {
         if (Environment.GetEnvironmentVariable("RM_DEBUG_SNAPSHOT") is { Length: > 0 } snapshotPath)
         {
             // Every 4 s: switch tab, then save it 2 s later.
@@ -235,18 +345,18 @@ public sealed partial class MainWindow : Window
             }
         }
 
-        TrackAverageCpu(snapshot);
         if (!paused)
         {
-            ApplyResources(snapshot);
             if (!minimized)
             {
-                ApplyVerdict(snapshot);
+                if (!samplePaused) ApplyVerdict(snapshot);
                 ApplyVisibleTables(snapshot);
                 ApplyMonitor(snapshot);
+                if (redrawGraph && currentTab == GraphsTab) RenderGraphs();
             }
         }
 
+        RenderDefenderLive();
         ApplyHardware(snapshot);
         ApplyEvents(snapshot);
         if (!minimized)
@@ -272,11 +382,39 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void ObserveVerdict(MonitorSnapshot snapshot)
+    {
+        targetVerdictDisplay.Observe(snapshot);
+    }
+
     private void ApplyVerdict(MonitorSnapshot snapshot)
     {
-        var verdict = snapshot.Verdict;
+        if (!targetVerdictDisplay.Accepts(snapshot)) return;
+        if (targetVerdictDisplay.Update(snapshot) is { } observation)
+        {
+            RenderVerdict(observation, snapshot.Time);
+        }
+
+        var target = snapshot.Target;
+        TargetName.Text = target?.Name ?? "No target";
+        TargetTag.Text = target is null ? "" : target.Pinned ? "Pinned" : "Foreground";
+        UnpinButton.Visibility = target?.Pinned == true ? Visibility.Visible : Visibility.Collapsed;
+
+        var frames = target?.Frames;
+        SetMetric(FpsText, frames is null ? null : $"{frames.Fps:0}", null);
+        SetMetric(LowText, frames is null ? null : $"{frames.OnePercentLowFps:0}", null);
+        SetMetric(LatencyText, target?.LatencyMs is { } latency ? $"{latency:0.0}" : null, HeatBrushes.For(Heat.Latency, target?.LatencyMs));
+        ToolTipService.SetToolTip(LatencyText, target?.LatencySource is { } source
+            ? $"{source} (ms), measured by FrameOverlay"
+            : "Unavailable: no current supported latency measurement for this target.");
+    }
+
+    private void RenderVerdict(VerdictObservation observation, DateTime windowEnd)
+    {
+        var verdict = observation.Verdict;
         VerdictAccent.Background = HeatBrushes.ForLevel(verdict.Level);
         VerdictHeadline.Text = verdict.Headline;
+        VerdictUpdated.Text = $"Worst observed in up to 5 s ending {windowEnd:T} · observed {observation.Time:T}";
         VerdictDetail.Text = verdict.Detail;
         VerdictDetail.Visibility = string.IsNullOrEmpty(verdict.Detail) ? Visibility.Collapsed : Visibility.Visible;
 
@@ -301,19 +439,6 @@ public sealed partial class MainWindow : Window
 
         VerdictExplanation.Visibility = !settings.VerdictEnabled || (string.IsNullOrEmpty(verdict.Detail) && shown.Count == 0)
             ? Visibility.Collapsed : Visibility.Visible;
-        var target = snapshot.Target;
-        TargetName.Text = target?.Name ?? "No target";
-        TargetTag.Text = target is null ? "" : target.Pinned ? "Pinned" : "Foreground";
-        UnpinButton.Visibility = target?.Pinned == true ? Visibility.Visible : Visibility.Collapsed;
-
-        var frames = target?.Frames;
-        SetMetric(FpsText, frames is null ? null : $"{frames.Fps:0}", null);
-        SetMetric(LowText, frames is null ? null : $"{frames.OnePercentLowFps:0}", null);
-        SetMetric(LatencyText, target?.LatencyMs is { } latency ? $"{latency:0.0}" : null, HeatBrushes.For(Heat.Latency, target?.LatencyMs));
-        ToolTipService.SetToolTip(LatencyText, target?.LatencySource is { } source
-            ? $"{source} (ms), measured by FrameOverlay"
-            : "Unavailable: no current supported latency measurement for this target.");
-
     }
 
     private static void SetMetric(TextBlock block, string? text, Microsoft.UI.Xaml.Media.Brush? brush)
@@ -351,14 +476,16 @@ public sealed partial class MainWindow : Window
     private void ApplyProcesses(MonitorSnapshot snapshot)
     {
         UpdateGpuMemoryHeaders(snapshot);
-        var pinned = snapshot.Target?.Pinned == true;
+        var targetCurrent = targetVerdictDisplay.Accepts(snapshot);
+        var pinned = targetCurrent && snapshot.Target?.Pinned == true;
         var filter = FilterBox.Text.Trim();
         var showAll = ShowAllBox.IsChecked == true;
 
         impacts.Clear();
         foreach (var row in snapshot.Processes)
             impacts[row.ProcessId] = ResponsivenessImpact.For(row, observedStalls, snapshot.Time);
-        var rows = Sort(snapshot.Processes.Where(row => filter.Length > 0 ? MatchesFilter(row, filter) :
+        var displayRows = targetCurrent ? snapshot.Processes : snapshot.Processes.Select(row => row with { IsTarget = false });
+        var rows = Sort(displayRows.Where(row => filter.Length > 0 ? MatchesFilter(row, filter) :
             showAll || IsInteresting(row) || impacts[row.ProcessId].Score >= ResponsivenessImpact.DisplayFloor));
 
         suppressSelection = true;
@@ -406,8 +533,8 @@ public sealed partial class MainWindow : Window
 
     private static bool IsInteresting(ProcessRow row) =>
         row.IsTarget || row.Hung || row.CpuPercent >= 0.05 || row.CpuMinuteAverage >= 0.05 || row.PresentsPerSecond > 0 || row.HardFaultsPerSecond >= 1 ||
-        row.DiskLatencyMs is not null || row.DiskMBps >= 0.05 || row.UiResponseMs is not null || row.GpuPercent >= 0.5 ||
-        row.NetworkReceiveMbps >= 0.01 || row.NetworkSendMbps >= 0.01;
+        row.DiskLatencyMs is not null || row.DiskReadRateMBps + row.DiskWriteRateMBps >= 0.05 || row.UiResponseMs is not null || row.GpuPercent >= 0.5 ||
+        row.NetworkReceiveRateMbps >= 0.01 || row.NetworkSendRateMbps >= 0.01;
 
     private List<ProcessRow> Sort(IEnumerable<ProcessRow> rows)
     {
@@ -475,7 +602,7 @@ public sealed partial class MainWindow : Window
         if (status.TraceHealth is { } health)
         {
             if (health.NewKernelEventsLost is > 0 || health.NewPresentEventsLost is > 0)
-                kernel += $" · new loss: kernel {health.NewKernelEventsLost.GetValueOrDefault():N0}, graphics {health.NewPresentEventsLost.GetValueOrDefault():N0}";
+                kernel += $" · new loss: kernel {health.NewKernelEventsLost?.ToString("N0") ?? "unknown"}, graphics {health.NewPresentEventsLost?.ToString("N0") ?? "unknown"}";
             if (health.FilterSharedWithKernel)
                 kernel += " · minifilter shares kernel trace";
             else if (health.Filter is { } filterLoss && (filterLoss.EventsLost > 0 || filterLoss.RealTimeBuffersLost > 0))
@@ -488,8 +615,8 @@ public sealed partial class MainWindow : Window
                 kernel += $" · last scheduler event {age / 1000:F1}s ago";
             static string Session(string name, Core.Collectors.TraceSessionStatistics stats, bool alive) =>
                 stats.Error is { } error ? $"{name}: status unavailable (Windows error {error})" :
-                $"{name}: {stats.EventsLost:N0} events lost, {stats.FreeBuffers:N0}/{stats.BufferCount:N0} buffers free, " +
-                $"{stats.RealTimeBuffersLost:N0} real-time buffers lost; consumer {(alive ? "running" : "stopped")}";
+                $"{name}: {stats.EventsLost:N0} events lost since session start, {stats.FreeBuffers:N0}/{stats.BufferCount:N0} buffers free, " +
+                $"{stats.RealTimeBuffersLost:N0} real-time buffers lost since session start; consumer {(alive ? "running" : "stopped")}";
             ToolTipService.SetToolTip(StatusText, Session("Kernel", health.Kernel, health.KernelConsumerAlive) + "\n" +
                 Session("Graphics", health.Present, health.PresentConsumerAlive) + "\n" +
                 (health.Filter is { } filter ? Session("Minifilter", filter, health.FilterConsumerAlive) :
@@ -504,7 +631,9 @@ public sealed partial class MainWindow : Window
         if (status.TelemetryExportError is { } exportError) overlay += $" · Overlay export unavailable: {exportError}";
         var recording = engine.Recorder.IsRecording ? $"   ·   Recording {Path.GetFileName(engine.Recorder.CurrentPath)}" : "";
         var pausedText = paused ? "PAUSED (Ctrl+P)   ·   " : "";
-        StatusText.Text = $"{NoticePrefix}{pausedText}{kernel}   ·   {overlay}   ·   This app {status.SelfCpuPercent:0.0}% CPU{recording}";
+        var uiLoss = uiSnapshotLoss > 0 ? $"UI history incomplete: {uiSnapshotLoss:N0} sample(s) lost   ·   " : "";
+        var uiDelay = uiSchedulingFailures > 0 ? $"UI refresh delayed: {uiSchedulingFailures:N0} scheduling failure(s)   ·   " : "";
+        StatusText.Text = $"{NoticePrefix}{uiLoss}{uiDelay}{pausedText}{kernel}   ·   {overlay}   ·   This app {status.SelfCpuPercent:0.0}% CPU{recording}";
         RefreshOverlayState();
     }
 
@@ -551,19 +680,36 @@ public sealed partial class MainWindow : Window
 
     private void Pin(ProcessItem item)
     {
-        engine.PinnedProcessId = item.ProcessId;
-        TargetName.Text = item.Name;
-        TargetTag.Text = "Pinned";
-        UnpinButton.Visibility = Visibility.Visible;
+        targetVerdictDisplay.Request(engine.SetPinnedProcess(item.ProcessId));
+        ShowTargetPending(item.Name, pinned: true);
     }
 
     private void UnpinButton_Click(object sender, RoutedEventArgs e) => Unpin();
 
     private void Unpin()
     {
-        engine.PinnedProcessId = null;
-        TargetTag.Text = "Foreground";
-        UnpinButton.Visibility = Visibility.Collapsed;
+        targetVerdictDisplay.Request(engine.SetPinnedProcess(null));
+        ShowTargetPending("Waiting for foreground target", pinned: false);
+    }
+
+    private void ShowTargetPending(string name, bool pinned)
+    {
+        TargetName.Text = name;
+        TargetTag.Text = pinned ? "Pinned" : "Foreground";
+        UnpinButton.Visibility = pinned ? Visibility.Visible : Visibility.Collapsed;
+        VerdictAccent.Background = HeatBrushes.Stale;
+        VerdictHeadline.Text = "Waiting for target sample";
+        VerdictUpdated.Text = paused ? "Resume to update target readings." : "";
+        VerdictDetail.Text = "";
+        VerdictDetail.Visibility = Visibility.Collapsed;
+        VerdictExplanation.Visibility = Visibility.Collapsed;
+        shownFindings.Clear();
+        findings.Clear();
+        SetMetric(FpsText, null, null);
+        SetMetric(LowText, null, null);
+        SetMetric(LatencyText, null, null);
+        ToolTipService.SetToolTip(LatencyText, "Waiting for a current target sample.");
+        if (lastSnapshot is { } snapshot) ApplyProcesses(snapshot);
     }
 
     private void RecordButton_Click(object sender, RoutedEventArgs e) => SetRecording(RecordButton.IsChecked == true);

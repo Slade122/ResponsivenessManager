@@ -432,7 +432,7 @@ public sealed class HardwareModelBuilder
                 : gpuSnapshotForChanges.GpuStates.Count == 0 && gpuSnapshotForChanges.GpuState?.Index == nvml.Index
                     ? gpuSnapshotForChanges.GpuPcieReplaysSinceStart
                     : null;
-            NvmlEvidence(readings, facts, observations, nvml, changes, replays, windowsGpu is null);
+            NvmlEvidence(readings, facts, observations, nvml, changes, replays, windowsGpu);
         }
 
         if (driverEvents is { Available: true })
@@ -500,12 +500,15 @@ public sealed class HardwareModelBuilder
     }
 
     private static void NvmlEvidence(List<HardwareReading> readings, List<HardwareFact> facts, List<HardwareObservation> observations,
-        NvmlGpuSample gpu, int? stateChangesLastMinute, long? replaysSinceStart, bool includeLoad)
+        NvmlGpuSample gpu, int? stateChangesLastMinute, long? replaysSinceStart, WindowsGpuSample? windowsGpu)
     {
-        if (includeLoad)
+        if (windowsGpu is null)
             Add(readings, "Load", gpu.UtilizationPercent.HasValue, gpu.UtilizationPercent ?? 0, "%", Heat.Load);
-        Add(readings, "Temperature", gpu.TemperatureCelsius.HasValue, gpu.TemperatureCelsius ?? 0, "°C", Heat.GpuTemperature);
-        Add(readings, "Graphics clock", gpu.GraphicsClockMHz.HasValue, gpu.GraphicsClockMHz ?? 0, "MHz");
+        var temperature = windowsGpu is null ? gpu.TemperatureCelsius : windowsGpu.PreferSensor("GPU Core", "Temperature", "C", gpu.TemperatureCelsius)?.Value;
+        var graphicsClock = windowsGpu is null ? gpu.GraphicsClockMHz : windowsGpu.PreferSensor("GPU Core", "Clock", "MHz", gpu.GraphicsClockMHz)?.Value;
+        var memoryClock = windowsGpu is null ? gpu.MemoryClockMHz : windowsGpu.PreferSensor("GPU Memory", "Clock", "MHz", gpu.MemoryClockMHz)?.Value;
+        Add(readings, "Temperature", temperature.HasValue, temperature ?? 0, "°C", Heat.GpuTemperature);
+        Add(readings, "Graphics clock", graphicsClock.HasValue, graphicsClock ?? 0, "MHz");
         Add(readings, "Memory controller load", gpu.MemoryUtilizationPercent.HasValue, gpu.MemoryUtilizationPercent ?? 0, "%", Heat.Load);
         if (gpu.MemoryUsedBytes.HasValue && gpu.MemoryTotalBytes is > 0)
         {
@@ -518,7 +521,7 @@ public sealed class HardwareModelBuilder
             Add(readings, "Performance state (P0 = full)", true, state, "P");
         }
 
-        Add(readings, "Memory clock", gpu.MemoryClockMHz.HasValue, gpu.MemoryClockMHz ?? 0, "MHz");
+        Add(readings, "Memory clock", memoryClock.HasValue, memoryClock ?? 0, "MHz");
         Add(readings, "Board power", gpu.PowerWatts.HasValue, gpu.PowerWatts ?? 0, "W");
         Add(readings, "Fan", gpu.FanPercent.HasValue, gpu.FanPercent ?? 0, "%");
         if (gpu.PowerWatts.HasValue && gpu.PowerLimitWatts is > 0)

@@ -180,7 +180,16 @@ public sealed class SystemEventLogTests
 
         var finding = Assert.Single(findings);
         Assert.Equal(Severity.Warning, finding.Severity);
-        Assert.StartsWith("Windows just logged: Storage controller reset a stuck request", finding.Title);
+        Assert.StartsWith("Windows recently logged: Storage controller reset a stuck request", finding.Title);
+    }
+
+    [Fact]
+    public void SignificantRecentEventCanLeadWithoutAResponseSample()
+    {
+        var events = Summary(Event("disk", 153, DateTime.Now.AddSeconds(-30)));
+        var verdict = VerdictEngine.Evaluate(new(null, null, null, 0, null, [], []) { SystemEvents = events });
+        Assert.Contains("Disk I/O had to be retried", verdict.Headline);
+        Assert.Equal(Severity.Warning, verdict.Severity);
     }
 
     private static SystemEventSummary Summary(params SystemLogEvent[] events) =>

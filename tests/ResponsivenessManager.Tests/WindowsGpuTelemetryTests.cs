@@ -55,6 +55,60 @@ public sealed class WindowsGpuTelemetryTests
         Assert.Contains(merged, sensor => sensor.Unit == "W");
     }
 
+    [Fact]
+    public void HeadlineSensorsPreferValidWindowsValuesAndPreserveVendorFallback()
+    {
+        var sample = new WindowsGpuSample(Adapter(1, "GPU", "GPU"), null, new Dictionary<string, double?>(), null, null)
+        {
+            Sensors =
+            [
+                new("GPU Core", "Temperature", 51, "C") { Source = "Windows D3DKMT" },
+                new("GPU Memory", "Clock", double.NaN, "MHz") { Source = "Windows D3DKMT" },
+                new("GPU Memory", "Clock", 900, "MHz") { Source = "LibreHardwareMonitor" },
+            ],
+        };
+
+        var temperature = sample.PreferSensor("GPU Core", "Temperature", "C", 60);
+        Assert.Equal(51, temperature?.Value);
+        Assert.Equal("Windows D3DKMT", temperature?.Source);
+        var memory = sample.PreferSensor("GPU Memory", "Clock", "MHz", 1000);
+        Assert.Equal(1000, memory?.Value);
+        Assert.Equal("NVML", memory?.Source);
+        Assert.Equal(900, sample.PreferSensor("GPU Memory", "Clock", "MHz", double.NaN)?.Value);
+        Assert.Null(sample.PreferSensor("GPU Core", "Clock", "MHz", -1));
+    }
+
+    [Fact]
+    public void HardwarePagePrefersWindowsSensorsButKeepsVendorOnlyMetrics()
+    {
+        var adapter = Adapter(1, "NVIDIA RTX", @"PCI\GPU\1");
+        var sample = new WindowsGpuSample(adapter, 30, new Dictionary<string, double?>(), 0, 0)
+        {
+            Sensors =
+            [
+                new("GPU Core", "Temperature", 50, "C") { Source = "Windows D3DKMT" },
+                new("GPU Memory", "Clock", 1200, "MHz") { Source = "Windows D3DKMT" },
+            ],
+        };
+        var time = DateTime.Now;
+        var snapshot = new MonitorSnapshot(time, null, null, 0, [], [], [], 0,
+            new(Severity.Good, 0, "", "", []), new(false, false, null, 0, 0, 0, 0), 0)
+        {
+            GpuAdapters = [sample],
+            GpuStates = [new NvmlGpuSample(time, 0, "NVIDIA RTX", null, 0, 2000, 1000,
+                100, 200, 60, 30, 20, 0, 4, 16, 4, 16, 0, 30)],
+        };
+
+        var graphics = new HardwareModelBuilder().Build(
+            HardwareInventory.Empty with { Devices = [Device(adapter)], ReadAt = time }, snapshot, HardwareCounterSample.Empty)
+            .Single(component => component.Category == "Graphics");
+
+        Assert.Equal(50, graphics.Readings.Single(reading => reading.Name == "Temperature").Value);
+        Assert.Equal(1200, graphics.Readings.Single(reading => reading.Name == "Memory clock").Value);
+        Assert.Equal(2000, graphics.Readings.Single(reading => reading.Name == "Graphics clock").Value);
+        Assert.Equal(100, graphics.Readings.Single(reading => reading.Name == "Board power").Value);
+    }
+
     [Theory]
     [InlineData("phys_0_eng_10_engtype_Copy", 0u, 10u)]
     [InlineData("phys_1_eng_2_engtype_3D", 1u, 2u)]

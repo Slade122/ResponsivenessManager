@@ -102,7 +102,7 @@ public sealed class CpuUsageHistory
         };
         frames.Enqueue(Latest);
         while (frames.TryPeek(out var oldest) && now - oldest.Milliseconds > DurationMilliseconds) frames.Dequeue();
-        while (frames.Count > 121) frames.Dequeue();
+        while (frames.Count > 256) frames.Dequeue();
     }
 
     public IReadOnlyList<(long Timestamp, double? Value)> Values(CpuLogicalProcessorId id, long end, CpuUsageMetric metric = CpuUsageMetric.Total) =>

@@ -7,7 +7,7 @@ using ResponsivenessManager.Core.ResourceMonitor;
 namespace ResponsivenessManager.Core;
 
 /// <summary>
-/// Owns every collector and produces one <see cref="MonitorSnapshot"/> per second on a dedicated thread.
+/// Owns the live collectors and produces <see cref="MonitorSnapshot"/> values on a dedicated thread.
 /// The target is the pinned process, otherwise the last foreground app that is not this one.
 /// </summary>
 public sealed class MonitorEngine : IDisposable
@@ -18,6 +18,13 @@ public sealed class MonitorEngine : IDisposable
 
     private readonly int selfProcessId = Environment.ProcessId;
     private readonly SystemTelemetryCollector systemTelemetry = new();
+    private readonly InterruptVerdictWindow interruptVerdictWindow = new();
+    private readonly VerdictBaseline uiVerdictBaseline = new();
+    private readonly VerdictBaseline targetWaitVerdictBaseline = new();
+    private readonly VerdictBaseline systemWaitVerdictBaseline = new();
+    private readonly VerdictBaseline latencyVerdictBaseline = new();
+    private (int ProcessId, long CreateTime) verdictBaselineTarget;
+    private (int ProcessId, long CreateTime, ulong SwapChain, string? Source) latencyBaselineIdentity;
     private SystemTelemetryPublisher? telemetryPublisher;
     private string? telemetryExportError;
     private readonly GatewayPingCollector gatewayPing = new();
@@ -32,8 +39,7 @@ public sealed class MonitorEngine : IDisposable
     private readonly ProcessSampler sampler = new();
     private readonly GpuProcessCounters gpu = new();
     private readonly DriverResolver drivers = new();
-    private readonly DriverAggregator driverAggregator = new();
-    private readonly FilterAggregator filterAggregator = new();
+    private readonly DelayedDriverFilterRollup driverFilterRollup = new();
     private readonly DefenderDriverInventory defenderDrivers = new();
     // Filter rows span 10 s, so their busiest process may already have exited; keep names of recently seen PIDs.
     private readonly Dictionary<int, (string Name, long SeenTicks)> recentProcessNames = [];
@@ -42,12 +48,17 @@ public sealed class MonitorEngine : IDisposable
     private readonly ResourceMonitor.RollingActivity<(int, string, int?)> fileActivity = new(TimeSpan.FromMinutes(1));
     private Dictionary<int, string> fileDiskIdentities = [];
     private readonly ResourceMonitor.RollingActivity<(int, string)> endpointActivity = new(TimeSpan.FromMinutes(1));
+    private readonly Dictionary<int, (long CreateTime, long FirstSeen, long LastSeen)> ioProcessIdentities = [];
+    private KernelIoSnapshot? latestIoSnapshot;
+    private long? lastIoActivityEnd;
+    private long? lastIoActivityGeneration;
+    private bool ioContinuityBroken = true;
     private readonly Queue<SecondContext> contexts = new();
     private readonly Dictionary<(int ProcessId, long CreateTime), Queue<(long Ticks, double CpuTicks)>> cpuHistory = [];
     private readonly List<HitchEvent> recentHitches = [];
+    private (int ProcessId, long CreateTime) hitchTarget;
     private readonly Lock workerExitGate = new();
     private bool workerExited, disposeOnWorkerExit;
-    private readonly Queue<(Dictionary<int, double> CoreMs, double Seconds)> coreInterruptWindows = new();
     private readonly CancellationTokenSource cancellation = new();
     private readonly object recorderGate = new();
     private Thread? thread;
@@ -56,8 +67,8 @@ public sealed class MonitorEngine : IDisposable
     private long analysedTargetCreateTime;
     private ulong? analysedTargetSwapChain;
     private long analysedThroughTicks;
-    private const int PendingHitchTicks = 3;
-    private readonly List<(HitchEvent Hitch, (int ThreadId, long Start, long End)? Key, int Age)> pendingHitches = [];
+    private const long PendingHitchMilliseconds = 2000;
+    private readonly List<(HitchEvent Hitch, (int ThreadId, long Start, long End)? Key, long Started)> pendingHitches = [];
     private readonly List<UnscorableSpan> unscorableSpans = [];
     private long previousFrameCheckTicks;
     private long previousSampleTimestamp;
@@ -66,6 +77,7 @@ public sealed class MonitorEngine : IDisposable
     private ProcessIdentity? cpuApplicationTarget;
     private string? cpuApplicationError;
     private int cpuMeasurement = (int)CpuMeasurement.Utility;
+    private int sampleIntervalMilliseconds = 1000;
     private ResourceMonitor.CpuSchedulerFrame? cpuSchedulerFrame;
     private string? cpuSchedulerError, cpuSchedulerHealthError;
 
@@ -74,6 +86,17 @@ public sealed class MonitorEngine : IDisposable
     {
         get => (CpuMeasurement)Volatile.Read(ref cpuMeasurement);
         set => Volatile.Write(ref cpuMeasurement, (int)value);
+    }
+
+    public int SampleIntervalMilliseconds
+    {
+        get => Volatile.Read(ref sampleIntervalMilliseconds);
+        set
+        {
+            if (value is not (250 or 500 or 1000 or 2000))
+                throw new ArgumentOutOfRangeException(nameof(value));
+            Volatile.Write(ref sampleIntervalMilliseconds, value);
+        }
     }
 
     public ProcessIdentity? CpuApplicationTarget
@@ -98,14 +121,16 @@ public sealed class MonitorEngine : IDisposable
 
     /// <summary>Last ~2 minutes of VSync/flip/Present events, saved beside stall traces.</summary>
 
-    private int pinnedProcessId;
+    private readonly TargetSelection targetSelection = new();
 
     /// <summary>Set from the UI thread, read and cleared by the sampling tick.</summary>
     public int? PinnedProcessId
     {
-        get => Volatile.Read(ref pinnedProcessId) is var id and not 0 ? id : null;
-        set => Volatile.Write(ref pinnedProcessId, value ?? 0);
+        get => targetSelection.Capture().ProcessId;
+        set => SetPinnedProcess(value);
     }
+
+    public long SetPinnedProcess(int? processId) => targetSelection.Set(processId).Version;
     /// <summary>Excludes companion diagnostic work and its settling window from baselines and comparisons.</summary>
     public static IDisposable BeginDiagnosticActivity() => DiagnosticActivity.Enter();
 
@@ -164,12 +189,14 @@ public sealed class MonitorEngine : IDisposable
 
     private void RunTicks()
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(SampleIntervalMilliseconds));
         try
         {
+            previousSampleTimestamp = Environment.TickCount64;
             sampler.Sample();
             // Primes the PDH baseline so the first real tick measures a full interval.
             systemTelemetry.Sample();
+            interruptVerdictWindow.Observe(systemTelemetry.Cpu);
             kernel.Drain();
         }
         catch (Exception exception)
@@ -182,7 +209,7 @@ public sealed class MonitorEngine : IDisposable
         {
             try
             {
-                if (!timer.WaitForNextTickAsync(cancellation.Token).AsTask().GetAwaiter().GetResult())
+                if (!WaitForNextSample(timer, SampleIntervalMilliseconds, cancellation.Token).AsTask().GetAwaiter().GetResult())
                 {
                     return;
                 }
@@ -225,9 +252,18 @@ public sealed class MonitorEngine : IDisposable
         }
     }
 
+    internal static ValueTask<bool> WaitForNextSample(PeriodicTimer timer, int milliseconds, CancellationToken cancellationToken)
+    {
+        var interval = TimeSpan.FromMilliseconds(milliseconds);
+        if (timer.Period != interval) timer.Period = interval;
+        return timer.WaitForNextTickAsync(cancellationToken);
+    }
+
     private MonitorSnapshot Tick()
     {
+        var targetRequest = targetSelection.Capture();
         var diagnosticTimestamp = Stopwatch.GetTimestamp();
+        var gatewaySample = gatewayPing.Latest;
         var now = DateTime.Now;
         var timestamp = Environment.TickCount64;
         var sampleSeconds = previousSampleTimestamp == 0 ? 0 : (timestamp - previousSampleTimestamp) / 1000.0;
@@ -237,6 +273,7 @@ public sealed class MonitorEngine : IDisposable
         var measurement = CpuMeasurement;
         var system = systemTelemetry.Sample(measurement, CpuSchedulerFrame(measurement));
         var cpuCounters = systemTelemetry.Cpu;
+        var verdictInterrupt = interruptVerdictWindow.Observe(cpuCounters);
         RememberUtilityScales(cpuCounters);
         var machineBusy = sampler.BusyPercent ?? cpuCounters?.BusyPercent;
         // Time and ETW keep process rows in busy time; Utility and Capacity rescale them to the clock-scaled headline.
@@ -252,11 +289,11 @@ public sealed class MonitorEngine : IDisposable
         }
 
         var byId = samples.ToDictionary(sample => sample.ProcessId);
-        var pinnedId = PinnedProcessId;
+        var pinnedId = targetRequest.ProcessId;
         if (pinnedId is { } pinned && !byId.ContainsKey(pinned))
         {
-            // Only clear the pin that exited; a new pin set by the UI meanwhile must survive.
-            Interlocked.CompareExchange(ref pinnedProcessId, 0, pinned);
+            targetRequest = targetSelection.ClearExited(targetRequest);
+            // Even when superseded, this tick must not analyze a missing pinned process.
             pinnedId = null;
         }
 
@@ -279,25 +316,71 @@ public sealed class MonitorEngine : IDisposable
                 ? new ResourceMonitor.CpuApplicationFrame(failedTarget, Environment.TickCount64, 0,
                     new Dictionary<Hardware.CpuLogicalProcessorId, double?>(), applicationError) : null);
         kernel.Prune();
-        var activityTimestamp = timestamp * TimeSpan.TicksPerMillisecond;
-        if (kernelAvailable && window.NewEventsLost == 0 && double.IsFinite(window.ElapsedSeconds) && window.ElapsedSeconds > 0)
+        var activityTimestamp = EventClock.Now;
+        var ioIdentityChanged = false;
+        // PID alone is not a process identity. Require the current identity to have been
+        // observed before the delayed second began; don't attach old PID traffic to a new process.
+        foreach (var sample in samples)
         {
-            fileActivity.Add(activityTimestamp, window.ElapsedSeconds, window.Files.Select(pair => (((int, string, int?))pair.Key,
-                new ResourceMonitor.ActivityTotals(pair.Value.ReadBytes, pair.Value.WriteBytes, pair.Value.TotalMs, pair.Value.Count, pair.Value.Priority))));
-            endpointActivity.Add(activityTimestamp, window.ElapsedSeconds, window.Endpoints.Select(pair => (((int, string))pair.Key,
-                new ResourceMonitor.ActivityTotals(pair.Value.Sent, pair.Value.Received, 0, 1, ""))));
+            if (sample.CreateTime <= 0) continue;
+            if (!ioProcessIdentities.TryGetValue(sample.ProcessId, out var identity) || identity.CreateTime != sample.CreateTime)
+            {
+                if (identity.CreateTime != 0)
+                {
+                    fileActivity.Clear();
+                    endpointActivity.Clear();
+                    ioIdentityChanged = true;
+                }
+                ioProcessIdentities[sample.ProcessId] = (sample.CreateTime, activityTimestamp, activityTimestamp);
+            }
+            else ioProcessIdentities[sample.ProcessId] = (identity.CreateTime, identity.FirstSeen, activityTimestamp);
         }
-        else
-        {
-            fileActivity.Clear();
-            endpointActivity.Clear();
-        }
+        foreach (var id in ioProcessIdentities.Where(pair => activityTimestamp - pair.Value.LastSeen >= TimeSpan.TicksPerMinute)
+                     .Select(pair => pair.Key).ToArray())
+            ioProcessIdentities.Remove(id);
+        bool KnownAt(int id, long start) => byId.TryGetValue(id, out var sample) && sample.CreateTime > 0 &&
+            ioProcessIdentities.TryGetValue(id, out var identity) &&
+            identity.CreateTime == sample.CreateTime && identity.FirstSeen <= start;
         var fileDisks = systemTelemetry.Hardware.Storage.Disks.ToDictionary(disk => disk.Number, disk => disk.Key);
         if (fileDiskIdentities.Any(pair => !fileDisks.TryGetValue(pair.Key, out var identity) || identity != pair.Value))
             fileActivity.Clear();
         fileDiskIdentities = fileDisks;
-        var selectedPeer = kernelAvailable && window.ElapsedSeconds > 0 && window.NewEventsLost == 0
-            ? window.Endpoints.Where(pair => pair.Key.Item1 == targetId)
+        var newIoSnapshots = kernelAvailable && window.IoDeliveryIssue is null
+            ? window.IoSnapshots.Where(item => lastIoActivityEnd is null || item.EndTicks > lastIoActivityEnd.Value)
+                .OrderBy(item => item.EndTicks).DistinctBy(item => item.EndTicks).ToArray()
+            : [];
+        var ioDiscontinuity = HasIoDiscontinuity(newIoSnapshots,
+            ioContinuityBroken ? null : lastIoActivityEnd, ioContinuityBroken ? null : lastIoActivityGeneration);
+        var ioInvalid = !kernelAvailable || window.IoDeliveryIssue is not null || ioIdentityChanged || ioDiscontinuity;
+        if (ioInvalid)
+        {
+            fileActivity.Clear();
+            endpointActivity.Clear();
+            ioContinuityBroken = true;
+        }
+        else if (newIoSnapshots.Length != 0)
+        {
+            AddIoActivity(fileActivity, endpointActivity, newIoSnapshots, KnownAt);
+            ioContinuityBroken = false;
+        }
+        // Even a discarded batch must not be replayed as new on a later refresh.
+        if (newIoSnapshots.Length != 0)
+        {
+            lastIoActivityEnd = newIoSnapshots[^1].EndTicks;
+            lastIoActivityGeneration = newIoSnapshots[^1].Generation;
+        }
+        // Don't present an overdue backlog as a current observation.
+        latestIoSnapshot = SelectIoSnapshot(latestIoSnapshot, newIoSnapshots, activityTimestamp, ioInvalid);
+        if (latestIoSnapshot is null)
+        {
+            // A stalled watermark must not leave the minute-long rolling rows looking live.
+            ClearIoActivityWhenUnavailable(fileActivity, endpointActivity, latestIoSnapshot);
+            ioContinuityBroken = true;
+        }
+        var ioSnapshot = latestIoSnapshot;
+        var ioWindow = ioSnapshot?.Window;
+        var selectedPeer = ioSnapshot is not null && KnownAt(targetId, ioSnapshot.StartTicks)
+            ? ioWindow!.Endpoints.Where(pair => pair.Key.Item1 == targetId)
                 .OrderByDescending(pair => (double)pair.Value.Sent + pair.Value.Received).FirstOrDefault()
             : default;
         var peerObserved = selectedPeer.Key.Item2 is not null;
@@ -306,46 +389,51 @@ public sealed class MonitorEngine : IDisposable
             NetworkFlowAvailable = peerObserved,
             NetworkFlowProcessId = targetId > 0 ? (uint)targetId : 0,
             NetworkFlowPeer = selectedPeer.Key.Item2,
-            NetworkFlowReceiveMbps = peerObserved ? selectedPeer.Value.Received / window.ElapsedSeconds / 125000 : 0,
-            NetworkFlowTransmitMbps = peerObserved ? selectedPeer.Value.Sent / window.ElapsedSeconds / 125000 : 0,
-            NetworkFlowWindowSeconds = window.ElapsedSeconds > 0 ? window.ElapsedSeconds : null,
+            NetworkFlowReceiveMbps = peerObserved ? selectedPeer.Value.Received / 125000d : 0,
+            NetworkFlowTransmitMbps = peerObserved ? selectedPeer.Value.Sent / 125000d : 0,
+            NetworkFlowWindowSeconds = ioSnapshot is not null ? 1 : null,
             NetworkFlowLostEvents = (ulong)Math.Max(0, window.EventsLost),
+            NetworkFlowTraceLoss = window.NetworkFlowTraceLoss,
             NetworkFlowStatus = !kernelAvailable ? kernel.Error ?? "Native kernel network tracing unavailable."
-                : window.NewEventsLost != 0 ? "Native kernel events were lost; flow readings withheld."
-                : peerObserved ? "Native ETW: busiest remote endpoint for the selected app."
-                : "Waiting for foreground-app network traffic",
+                : window.IoDeliveryIssue is { } issue ? issue
+                : ioDiscontinuity ? "Kernel I/O event-time delivery incomplete; rolling activity reset."
+                : peerObserved ? "Native ETW: busiest remote endpoint in a delayed one-second window."
+                : latestIoSnapshot is null && lastIoActivityEnd is not null
+                    ? "Kernel I/O event-time window is stale or unavailable; rolling activity reset."
+                : "Waiting for a healthy delayed foreground-app network window.",
             PeerRttStatus = "Selected-peer RTT is not measured by the interface or kernel byte counters.",
         };
 
-        var driverRows = kernelAvailable && window.ElapsedSeconds > 0
-            ? driverAggregator.Add(window.Routines, drivers.Resolve, window.ElapsedSeconds) : [];
+        driverFilterRollup.Update(activityTimestamp, kernel.Running && window.DriverDeliveryIssue is null,
+            window.DriverSeconds, kernel.Running && window.FilterTracing && window.FilterDeliveryIssue is null,
+            window.FilterSeconds, drivers.Resolve);
+        var driverRows = driverFilterRollup.DriverRows;
         IReadOnlyList<Recording.InterruptDriverEvidence> interruptDrivers = driverRows.Count > 0
-            ? driverAggregator.LastSecond.Select(driver => driver.InterruptedProcessId is > 0 and var id
+            ? driverFilterRollup.LastSecond.Select(driver => driver.InterruptedProcessId is > 0 and var id &&
+                driverFilterRollup.DriverEnd is long end && KnownAt(id, end - TimeSpan.TicksPerSecond)
                 ? driver with { InterruptedProcess = id == 4 ? "System" : byId.GetValueOrDefault(id)?.Name } : driver).ToArray()
             : [];
         RememberProcessNames(samples.Select(sample => (sample.ProcessId, sample.Name))
             .Concat(window.Launches.Select(launch => (launch.ProcessId, launch.Name))), now.Ticks);
-        if (!window.FilterTracing || window.FilterElapsedSeconds <= 0) filterAggregator.Clear();
-        var filterRows = window.FilterTracing && window.FilterElapsedSeconds > 0
-            ? filterAggregator.Add(window.FilterRoutines, drivers.Resolve, window.FilterElapsedSeconds)
+        var filterRows = driverFilterRollup.FilterEnd is not null
+            ? driverFilterRollup.FilterRows
                 .Select(row => row with
                 {
-                    LongestProcess = row.LongestProcessId > 0 ? RecentProcessName(row.LongestProcessId) : null,
+                    LongestProcess = row.LongestProcessId > 0 && driverFilterRollup.FilterEnd is long end &&
+                        KnownAt(row.LongestProcessId, end - 10 * TimeSpan.TicksPerSecond)
+                        ? RecentProcessName(row.LongestProcessId) : null,
                 })
                 .ToArray()
             : [];
-        double? kernelCoreInterrupt = kernelAvailable && window.ElapsedSeconds > 0 && window.NewEventsLost == 0
-            ? Math.Clamp((window.CoreInterruptMs.Count == 0 ? 0 : window.CoreInterruptMs.Values.Max()) / (window.ElapsedSeconds * 10), 0, 100)
-            : null;
         var machineCpu = system.CpuLoadAvailable ? system.CpuLoadPercent : samples.Sum(sample => sample.CpuPercent);
         // Saturation and contention are scheduler-time questions; boost or throttling must not move them.
         var diagnosticCpu = machineBusy ?? samples.Sum(sample => sample.BusyCpuPercent ?? sample.CpuPercent);
-        var coreInterrupt = kernelAvailable && window.ElapsedSeconds > 0 && window.NewEventsLost == 0 ? CoreInterruptPercent(window) : null;
-        if (coreInterrupt is null) coreInterruptWindows.Clear();
+        var coreInterrupt = driverFilterRollup.CorePercent(ProcessSampler.ActiveProcessorCount);
         var topOther = samples.Where(sample => sample.ProcessId != targetId && sample.ProcessId != 4).MaxBy(sample => sample.BusyCpuPercent ?? sample.CpuPercent);
         var gpuUsage = gpu.Sample();
         var targetGpuIndex = NvmlIndex(gpuUsage.GetValueOrDefault(targetId).AdapterLuid);
-        var readyWaitValid = kernelAvailable && window.NewEventsLost == 0 && window.ElapsedSeconds > 0 && double.IsFinite(window.ElapsedSeconds);
+        var readyWaitFrame = kernelAvailable && window.ReadyWaitAvailable
+            ? new ReadyWaitFrame(window.MachineReadyWait, window.ReadyWait, window.ReadyWaitEndTicks) : null;
 
         contexts.Enqueue(new SecondContext(
             now.Ticks,
@@ -358,23 +446,23 @@ public sealed class MonitorEngine : IDisposable
         {
             GpuAdapterIndex = targetGpuIndex,
             GpuLimiters = nvml.Available && FindTargetGpu(targetGpuIndex) is { Throttled: true } gpuNow ? gpuNow.Reasons : null,
-            TargetCpuWaitLongestMs = readyWaitValid && targetId > 0
-                ? window.ReadyWait.GetValueOrDefault(targetId)?.LongestMs ?? 0 : null,
+            // Delayed wait windows cannot be attributed to the current frame context.
             TargetProcessId = targetId,
         });
-        while (contexts.Count > 20)
+        while (contexts.Count > 1 && now.Ticks - contexts.Peek().Ticks > TimeSpan.FromSeconds(20).Ticks)
         {
             contexts.Dequeue();
         }
 
         RecordUnscorable(targetId, health, now.Ticks);
+        ResetHitchesOnTargetChange(ref hitchTarget, (targetSample?.ProcessId ?? 0, targetSample?.CreateTime ?? 0), recentHitches);
         var (frames, newHitches, newUnconfirmed) = AnalyseFrames(targetId, targetSample?.Name, targetSample?.CreateTime ?? 0, now.Ticks, targetGpuIndex);
         recentHitches.AddRange(newHitches);
         recentHitches.RemoveAll(hitch => now - hitch.Time > RecentHitchWindow);
 
         var presentRates = kernel.PresentRates(now.Ticks);
-        var cpuWait = readyWaitValid
-            ? CpuWaitSummary.From(window.MachineReadyWait, window.ReadyWait, window.ElapsedSeconds,
+        var cpuWait = readyWaitFrame is { } readyFrame
+            ? CpuWaitSummary.From(readyFrame.Machine, readyFrame.Processes, 1,
                 id => id == 4 ? "System" : byId.GetValueOrDefault(id)?.Name)
             : null;
         var rows = new List<ProcessRow>(samples.Count);
@@ -382,10 +470,11 @@ public sealed class MonitorEngine : IDisposable
         foreach (var sample in samples)
         {
             responses.TryGetValue(sample.ProcessId, out var response);
-            window.Disk.TryGetValue(sample.ProcessId, out var disk);
-            window.HardFaults.TryGetValue(sample.ProcessId, out var faults);
-            window.Network.TryGetValue(sample.ProcessId, out var network);
-            var readyWait = readyWaitValid ? window.ReadyWait.GetValueOrDefault(sample.ProcessId) : null;
+            var ioAvailable = ioSnapshot is not null && KnownAt(sample.ProcessId, ioSnapshot.StartTicks);
+            var disk = ioAvailable ? ioWindow!.Disk.GetValueOrDefault(sample.ProcessId) : null;
+            var faults = ioAvailable ? ioWindow!.HardFaults.GetValueOrDefault(sample.ProcessId) : null;
+            var network = ioAvailable ? ioWindow!.Network.GetValueOrDefault(sample.ProcessId) : null;
+            var readyWait = readyWaitFrame?.Processes.GetValueOrDefault(sample.ProcessId);
             var gpuSample = gpuUsage.GetValueOrDefault(sample.ProcessId);
             var diskWriteBytes = disk?.WriteBytes ?? 0;
             rows.Add(new ProcessRow(
@@ -421,8 +510,8 @@ public sealed class MonitorEngine : IDisposable
                 UserCpuPercent = sample.UserCpuPercent,
                 KernelCpuPercent = sample.KernelCpuPercent,
                 BusyCpuPercent = sample.BusyCpuPercent,
-                KernelSampleSeconds = window.ElapsedSeconds,
-                KernelCountersAvailable = kernelAvailable && window.NewEventsLost == 0,
+                KernelSampleSeconds = ioAvailable ? 1 : null,
+                KernelCountersAvailable = ioAvailable,
                 GpuAvailable = gpuSample.EngineAvailable,
                 GpuMemoryAvailable = gpuSample.DedicatedMemoryAvailable,
                 GpuAdapterIndex = NvmlIndex(gpuSample.AdapterLuid),
@@ -435,8 +524,8 @@ public sealed class MonitorEngine : IDisposable
                 CpuTime = sample.CpuTime,
                 CpuMinuteAverage = MinuteAverage(sample, now.Ticks, seen),
                 Identity = sample.Identity,
-                CpuWaitP99Ms = readyWaitValid ? readyWait?.PercentileMs(99) ?? 0 : null,
-                CpuWaitLongestMs = readyWaitValid ? readyWait?.LongestMs ?? 0 : null,
+                CpuWaitP99Ms = readyWait?.PercentileMs(99),
+                CpuWaitLongestMs = readyWait is { Count: > 0 } ? readyWait.LongestMs : null,
             });
         }
 
@@ -448,20 +537,56 @@ public sealed class MonitorEngine : IDisposable
         TargetSummary? target = null;
         if (targetSample is not null)
         {
-            var overlayMatches = system is not null && system.FrameProcessId == targetId;
-            var freshLatency = overlayMatches && latencyObservations.Observe(system!);
+            var overlayMatches = system.FrameProcessId == targetId;
+            var freshLatency = overlayMatches && latencyObservations.Observe(system);
             target = new TargetSummary(
                 targetId,
                 targetSample.Name,
                 pinnedId.HasValue,
                 frames,
-                freshLatency ? system!.LatencyMs : null,
-                freshLatency ? system!.LatencySource : null,
-                overlayMatches && system!.HasFreshFrameTiming && !string.IsNullOrEmpty(system.Bound) ? system.Bound : null)
+                freshLatency ? system.LatencyMs : null,
+                freshLatency ? system.LatencySource : null,
+                overlayMatches && system.HasFreshFrameTiming && !string.IsNullOrEmpty(system.Bound) ? system.Bound : null)
             { PresentSwapChain = kernel.PresentSwapChain(targetId) };
         }
 
         var targetRow = rows.FirstOrDefault(row => row.IsTarget);
+        var baselineTarget = (targetRow?.ProcessId ?? 0, targetRow?.CreateTime ?? 0);
+        if (baselineTarget != verdictBaselineTarget)
+        {
+            uiVerdictBaseline.Clear();
+            targetWaitVerdictBaseline.Clear();
+            verdictBaselineTarget = baselineTarget;
+        }
+        var targetResponse = responses.GetValueOrDefault(targetId);
+        var uiBaseline = targetRow is { CreateTime: > 0 } && targetResponse is { Available: true, Hung: false, EndTimestamp: > 0 }
+            ? uiVerdictBaseline.Observe(targetResponse.EndTimestamp / TimeSpan.TicksPerMillisecond, targetResponse.ResponseMs)
+            : uiVerdictBaseline.Observe(0, null);
+        var waitEnd = readyWaitFrame?.EndTicks ?? 0;
+        var machineWaitBaseline = systemWaitVerdictBaseline.Observe(waitEnd / TimeSpan.TicksPerMillisecond, cpuWait?.P99Ms);
+        var targetWait = readyWaitFrame?.Processes.GetValueOrDefault(targetId);
+        var targetWaitBaseline = targetRow is { CreateTime: > 0 } && waitEnd > 0 &&
+            KnownAt(targetId, waitEnd - TimeSpan.TicksPerSecond) && targetWait is { Count: >= CpuWaitSummary.MinimumWaitsToRank }
+            ? targetWaitVerdictBaseline.Observe(waitEnd / TimeSpan.TicksPerMillisecond, targetWait.PercentileMs(99))
+            : targetWaitVerdictBaseline.Observe(0, null);
+        var latencyIdentity = (targetRow?.ProcessId ?? 0, targetRow?.CreateTime ?? 0, system.FrameSwapChain, system.LatencySource);
+        if (latencyIdentity != latencyBaselineIdentity)
+        {
+            latencyVerdictBaseline.Clear();
+            latencyBaselineIdentity = latencyIdentity;
+        }
+        double? latencyBaseline = null;
+        if (targetRow is { CreateTime: > 0 } && target?.LatencyMs is { } latency &&
+            !string.IsNullOrEmpty(system.LatencySource) && system.LatencyCaptureQpc is > 0 and <= long.MaxValue)
+        {
+            var latencyTime = EventClock.FromCounter((long)system.LatencyCaptureQpc);
+            if (latencyTime > 0 && latencyTime <= EventClock.Now)
+                latencyBaseline = latencyVerdictBaseline.Observe(latencyTime / TimeSpan.TicksPerMillisecond, latency);
+            else latencyVerdictBaseline.Clear();
+        }
+        else if (targetRow is not { CreateTime: > 0 } || !system.HasFreshLatency ||
+                 system.FrameProcessId != targetId || string.IsNullOrEmpty(system.LatencySource) || system.LatencyCaptureQpc == 0)
+            latencyVerdictBaseline.Clear();
         var lastPresent = target is not null ? kernel.PresentTimes(target.ProcessId).LastOrDefault() : 0;
         system = system with
         {
@@ -474,11 +599,21 @@ public sealed class MonitorEngine : IDisposable
         var hardwareErrorSummary = hardwareErrors.Snapshot();
         var systemEventSummary = systemEvents.Snapshot();
         var topOtherRow = topOther is null ? null : rows.First(row => row.ProcessId == topOther.ProcessId);
-        var verdict = VerdictEngine.Evaluate(new VerdictInput(target, targetRow, system, diagnosticCpu, topOtherRow, driverRows, recentHitches)
+        // ETW drain windows group arrivals, not event time; use the interval-based Windows counters instead.
+        var verdictSystem = system with
+        {
+            MaxCoreDpcIsrAvailable = verdictInterrupt.HasValue,
+            MaxCoreDpcIsrPercent = verdictInterrupt ?? 0,
+        };
+        var verdict = VerdictEngine.Evaluate(new VerdictInput(target, targetRow, verdictSystem, diagnosticCpu, topOtherRow, driverRows, recentHitches)
         {
             HardwareErrors = hardwareErrorSummary,
             SystemEvents = systemEventSummary,
-            KernelMaxCoreInterruptPercent = kernelCoreInterrupt,
+            InterruptWindowSeconds = verdictInterrupt.HasValue ? 5 : null,
+            UiResponseBaselineMs = uiBaseline,
+            TargetCpuWaitBaselineMs = targetWaitBaseline,
+            SystemCpuWaitBaselineMs = machineWaitBaseline,
+            LatencyBaselineMs = latencyBaseline,
             GpuStates = nvml.Available ? nvml.Latest : [],
             GpuAdapters = gpu.AdapterSamples,
             CpuWait = cpuWait,
@@ -511,6 +646,7 @@ public sealed class MonitorEngine : IDisposable
             timestamp,
             sampleSeconds)
         {
+            TargetRequestVersion = targetRequest.Version,
             CpuCounters = systemTelemetry.Cpu,
             MachineBusyPercent = machineBusy,
             CpuUtility = measurement == CpuMeasurement.Utility && cpuCounters?.UtilityPercent is not null,
@@ -522,7 +658,7 @@ public sealed class MonitorEngine : IDisposable
             EventLog = eventLog,
             NewUnconfirmedHitchGaps = newUnconfirmed,
             HardwareErrors = hardwareErrorSummary,
-            GatewayPing = gatewayPing.Latest,
+            GatewayPing = gatewaySample,
             GpuDriverEvents = gpuDriverEvents.Snapshot(),
             SystemEvents = systemEventSummary,
             Launches = window.Launches,
@@ -530,11 +666,14 @@ public sealed class MonitorEngine : IDisposable
                 byId.GetValueOrDefault(pair.Key)?.Name ?? window.Launches.LastOrDefault(launch => launch.ProcessId == pair.Key)?.Name ?? $"PID {pair.Key}",
                 pair.Value.Devices, pair.Value.Contexts)).ToArray(),
             InterruptDrivers = interruptDrivers,
+            KernelEventWindowEndTicks = ioSnapshot?.EndTicks,
+            KernelDriverWindowEndTicks = driverFilterRollup.DriverEnd,
+            FilterWindowEndTicks = driverFilterRollup.FilterEnd,
+            KernelDriverSampleSeconds = driverFilterRollup.DriverEnd is not null ? 1 : null,
             FileSystemFilters = filterRows,
-            FilterTracing = window.FilterTracing,
+            FilterTracing = driverFilterRollup.FilterEnd is not null,
             DefenderDriverInventory = defenderDrivers.Snapshot(),
-            DefenderInterruptDrivers = kernelAvailable && window.ElapsedSeconds > 0 ? driverAggregator.DefenderLastSecond : [],
-            KernelMaxCoreInterruptPercent = kernelCoreInterrupt,
+            DefenderInterruptDrivers = driverFilterRollup.DriverEnd is not null ? driverFilterRollup.DefenderLastSecond : [],
             CpuWait = cpuWait,
             CoreInterruptPercent = coreInterrupt,
             CpuGaps = kernelAvailable && gapProbe.Running ? gapTracker.Update(gapProbe, kernel.EventsBetween, now.Ticks) : null,
@@ -558,6 +697,14 @@ public sealed class MonitorEngine : IDisposable
                 new ResourceMonitor.EndpointActivityRow(key.Item1, key.Item2, totals.First / seconds, totals.Second / seconds)),
         };
         return snapshot with { Defender = DefenderPerformance.Observe(snapshot) };
+    }
+
+    internal static void ResetHitchesOnTargetChange(ref (int ProcessId, long CreateTime) previous,
+        (int ProcessId, long CreateTime) current, List<HitchEvent> hitches)
+    {
+        if (previous == current) return;
+        hitches.Clear();
+        previous = current;
     }
 
     private string? PrepareCpuApplication(IReadOnlyList<ProcessSample> samples,
@@ -630,34 +777,53 @@ public sealed class MonitorEngine : IDisposable
         return nvml.ChangesBetween(from, now);
     }
 
-    /// <summary>DPC + ISR share of each logical processor over the last 10 s, indexed by processor number.</summary>
-    private double[] CoreInterruptPercent(KernelWindow window)
+    internal static void AddIoActivity(ResourceMonitor.RollingActivity<(int, string, int?)> files,
+        ResourceMonitor.RollingActivity<(int, string)> endpoints, IReadOnlyList<KernelIoSnapshot> snapshots,
+        Func<int, long, bool> knownAt)
     {
-        coreInterruptWindows.Enqueue((new Dictionary<int, double>(window.CoreInterruptMs), window.ElapsedSeconds));
-        var seconds = coreInterruptWindows.Sum(item => item.Seconds);
-        while (coreInterruptWindows.Count > 1 && seconds - coreInterruptWindows.Peek().Seconds >= 10)
+        foreach (var io in snapshots)
         {
-            seconds -= coreInterruptWindows.Dequeue().Seconds;
+            files.Add(io.EndTicks, 1, io.Window.Files.Where(pair => knownAt(pair.Key.ProcessId, io.StartTicks))
+                .Select(pair => (((int, string, int?))pair.Key,
+                    new ResourceMonitor.ActivityTotals(pair.Value.ReadBytes, pair.Value.WriteBytes, pair.Value.TotalMs, pair.Value.Count, pair.Value.Priority))));
+            endpoints.Add(io.EndTicks, 1, io.Window.Endpoints.Where(pair => knownAt(pair.Key.ProcessId, io.StartTicks))
+                .Select(pair => (((int, string))pair.Key,
+                    new ResourceMonitor.ActivityTotals(pair.Value.Sent, pair.Value.Received, 0, 1, ""))));
         }
+    }
 
-        var result = new double[ProcessSampler.ActiveProcessorCount];
-        foreach (var (coreMs, _) in coreInterruptWindows)
+    internal static KernelIoSnapshot? SelectIoSnapshot(KernelIoSnapshot? previous,
+        IReadOnlyList<KernelIoSnapshot> newSnapshots, long now, bool invalidate)
+    {
+        if (invalidate) return null;
+        var latest = newSnapshots.LastOrDefault() ?? previous;
+        return latest is not null && now >= latest.EndTicks && now - latest.EndTicks <= 5 * TimeSpan.TicksPerSecond
+            ? latest : null;
+    }
+
+    internal static bool HasIoDiscontinuity(IReadOnlyList<KernelIoSnapshot> snapshots, long? previousEnd, long? previousGeneration)
+    {
+        foreach (var snapshot in snapshots)
         {
-            foreach (var (core, ms) in coreMs)
-            {
-                if (core >= 0 && core < result.Length)
-                {
-                    result[core] += ms;
-                }
-            }
+            if (snapshot.IsPartial || snapshot.LateSinceReset != 0 ||
+                snapshot.EndTicks - snapshot.StartTicks != TimeSpan.TicksPerSecond ||
+                snapshot.WatermarkTicks < snapshot.EndTicks ||
+                (previousEnd is long end && snapshot.StartTicks != end) ||
+                (previousGeneration is long generation && snapshot.Generation != generation))
+                return true;
+            previousEnd = snapshot.EndTicks;
+            previousGeneration = snapshot.Generation;
         }
+        return false;
+    }
 
-        for (var core = 0; core < result.Length; core++)
-        {
-            result[core] = Math.Clamp(result[core] / (seconds * 10), 0, 100);
-        }
-
-        return result;
+    internal static void ClearIoActivityWhenUnavailable(
+        ResourceMonitor.RollingActivity<(int, string, int?)> files,
+        ResourceMonitor.RollingActivity<(int, string)> endpoints, KernelIoSnapshot? snapshot)
+    {
+        if (snapshot is not null) return;
+        files.Clear();
+        endpoints.Clear();
     }
 
     private double MinuteAverage(ProcessSample sample, long nowTicks, HashSet<(int, long)> seen)
@@ -712,31 +878,73 @@ public sealed class MonitorEngine : IDisposable
         return scaled;
     }
 
-    private readonly Queue<(long Milliseconds, double? Machine, Dictionary<Hardware.CpuLogicalProcessorId, (double? Scale, double? Load)> Processors)> utilityScales = new();
+    internal sealed record UtilityScaleSample(long Start, long End, double? Machine,
+        Dictionary<Hardware.CpuLogicalProcessorId, (double? Scale, double? Load)> Processors);
+    private readonly Queue<UtilityScaleSample> utilityScales = new();
+    private long previousUtilityMilliseconds;
+    private CpuMeasurement? previousUtilityMeasurement;
 
     private void RememberUtilityScales(CpuPerformanceSnapshot? cpu)
     {
-        if (cpu is null) return;
+        if (cpu is null)
+        {
+            previousUtilityMilliseconds = 0;
+            return;
+        }
+        if (previousUtilityMeasurement != cpu.Measurement)
+        {
+            utilityScales.Clear();
+            previousUtilityMilliseconds = 0;
+            previousUtilityMeasurement = cpu.Measurement;
+        }
         var processors = new Dictionary<Hardware.CpuLogicalProcessorId, (double?, double?)>(cpu.Processors.Count);
         foreach (var reading in cpu.Processors)
             if (Hardware.CpuLogicalProcessorId.TryParse(reading.Processor, out var id)) processors[id] = (reading.UtilityScale, reading.LoadPercent);
-        utilityScales.Enqueue((cpu.MonotonicMilliseconds, cpu.UtilityScale, processors));
-        while (utilityScales.Count > 8) utilityScales.Dequeue();
+        if (previousUtilityMilliseconds > 0 && cpu.MonotonicMilliseconds > previousUtilityMilliseconds)
+            utilityScales.Enqueue(new(previousUtilityMilliseconds, cpu.MonotonicMilliseconds, cpu.UtilityScale, processors));
+        previousUtilityMilliseconds = cpu.MonotonicMilliseconds;
+        while (utilityScales.Count > 1 && cpu.MonotonicMilliseconds - utilityScales.Peek().End > 8000)
+            utilityScales.Dequeue();
     }
 
-    /// <summary>The overlay reports a scheduler bin ~2 s old; use the PDH interval that ended closest to that bin.</summary>
-    private (double? Machine, Dictionary<Hardware.CpuLogicalProcessorId, (double? Scale, double? Load)> Processors)? UtilityScalesAt(long milliseconds)
+    private (double? Machine, Dictionary<Hardware.CpuLogicalProcessorId, (double? Scale, double? Load)> Processors)? UtilityScalesAt(long milliseconds) =>
+        UtilityScalesForWindow(utilityScales, milliseconds);
+
+    internal static (double? Machine, Dictionary<Hardware.CpuLogicalProcessorId, (double? Scale, double? Load)> Processors)?
+        UtilityScalesForWindow(IEnumerable<UtilityScaleSample> samples, long end)
     {
-        var best = utilityScales.Where(entry => Math.Abs(entry.Milliseconds - milliseconds) <= 600)
-            .OrderBy(entry => Math.Abs(entry.Milliseconds - milliseconds)).FirstOrDefault();
-        return best.Processors is null ? null : (best.Machine, best.Processors);
+        const long duration = 1000;
+        var overlaps = samples.Select(sample => (Sample: sample,
+            Weight: Math.Max(0, Math.Min(end, sample.End) - Math.Max(end - duration, sample.Start))))
+            .Where(item => item.Weight > 0).ToArray();
+        if (overlaps.Sum(item => item.Weight) < duration) return null;
+
+        static double? Mean(IEnumerable<(double? Value, long Weight)> values)
+        {
+            var items = values.ToArray();
+            return items.Sum(item => item.Value is not null ? item.Weight : 0) >= duration
+                ? items.Sum(item => item.Value.GetValueOrDefault() * item.Weight) / duration : null;
+        }
+
+        var machine = Mean(overlaps.Select(item => (item.Sample.Machine, item.Weight)));
+        var processors = new Dictionary<Hardware.CpuLogicalProcessorId, (double? Scale, double? Load)>();
+        foreach (var id in overlaps.SelectMany(item => item.Sample.Processors.Keys).Distinct())
+            processors[id] = (
+                Mean(overlaps.Select(item => (item.Sample.Processors.GetValueOrDefault(id).Scale, item.Weight))),
+                Mean(overlaps.Select(item => (item.Sample.Processors.GetValueOrDefault(id).Load, item.Weight))));
+        return (machine, processors);
     }
 
     /// <summary>Scheduler residency mapped to utility, never above that processor's displayed load. Unknown factor: unknown value.</summary>
     internal static ResourceMonitor.CpuApplicationFrame ToUtility(ResourceMonitor.CpuApplicationFrame frame,
         (double? Machine, Dictionary<Hardware.CpuLogicalProcessorId, (double? Scale, double? Load)> Processors)? scales)
     {
-        if (scales is not { } known) return frame with { Processors = frame.Processors.ToDictionary(pair => pair.Key, _ => (double?)null), Total = null };
+        if (scales is not { } known) return frame with
+        {
+            Processors = frame.Processors.ToDictionary(pair => pair.Key, _ => (double?)null),
+            Total = null,
+            Status = frame.Status ?? "App overlay: waiting for matching CPU counter intervals.",
+        };
         var processors = new Dictionary<Hardware.CpuLogicalProcessorId, double?>(frame.Processors.Count);
         foreach (var (id, value) in frame.Processors)
             processors[id] = value is { } residency && known.Processors.TryGetValue(id, out var factor) && factor.Scale is { } scale
@@ -769,20 +977,21 @@ public sealed class MonitorEngine : IDisposable
 
     /// <summary>
     /// Holds each hitch until its render-thread window is cut from the event ring (normally the same tick), so the list
-    /// shows where that thread's time went. Unmatched hitches publish unchanged after a few ticks.
+    /// shows where that thread's time went. Unmatched hitches publish unchanged after two seconds.
     /// </summary>
     private List<HitchEvent> FinalizeHitches(List<HitchEvent> newHitches, Dictionary<long, (int ThreadId, long Start, long End)> hitchWindows,
         Recording.EventLogEvidence? eventLog, bool eventsLost)
     {
+        var now = Environment.TickCount64;
         foreach (var hitch in newHitches)
         {
-            pendingHitches.Add((hitch, hitchWindows.TryGetValue(hitch.Time.Ticks, out var key) ? key : null, 0));
+            pendingHitches.Add((hitch, hitchWindows.TryGetValue(hitch.Time.Ticks, out var key) ? key : null, now));
         }
 
         var published = new List<HitchEvent>();
         for (var index = 0; index < pendingHitches.Count; index++)
         {
-            var (hitch, key, age) = pendingHitches[index];
+            var (hitch, key, started) = pendingHitches[index];
             var captured = key is { } wanted && eventLog is not null
                 ? eventLog.Windows.FirstOrDefault(item => item.Kind == Recording.ResponseWindowKind.PresentInterval &&
                     item.Thread.ThreadId == wanted.ThreadId && item.Start == wanted.Start && item.End == wanted.End)
@@ -791,13 +1000,12 @@ public sealed class MonitorEngine : IDisposable
             {
                 published.Add(HitchCorrelator.WithRenderThread(hitch, captured, eventsLost));
             }
-            else if (key is null || age + 1 >= PendingHitchTicks)
+            else if (key is null || now - started >= PendingHitchMilliseconds)
             {
                 published.Add(hitch);
             }
             else
             {
-                pendingHitches[index] = (hitch, key, age + 1);
                 continue;
             }
 

@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 
 namespace ResponsivenessManager.Core.Recording;
 
-/// <summary>One second of a recording. Nullable values were unavailable that second.</summary>
+/// <summary>One sample of a recording. Nullable values were unavailable in that interval.</summary>
 public sealed record RecordingFrame(
     DateTime Time,
     string? Target,
@@ -39,7 +39,7 @@ public sealed record RecordingFrame(
 [JsonSerializable(typeof(RecordingFrame))]
 internal sealed partial class RecordingJsonContext : JsonSerializerContext;
 
-/// <summary>Appends one JSON line per second to %LOCALAPPDATA%\ResponsivenessManager\Recordings.</summary>
+/// <summary>Appends one JSON line per sample to %LOCALAPPDATA%\ResponsivenessManager\Recordings.</summary>
 public sealed class SessionRecorder : IDisposable
 {
     private StreamWriter? writer;

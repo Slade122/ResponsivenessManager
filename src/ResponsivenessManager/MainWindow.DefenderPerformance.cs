@@ -12,29 +12,25 @@ namespace ResponsivenessManager;
 public sealed partial class MainWindow
 {
     private readonly Queue<DefenderLiveEvidence> defenderHistory = new();
-    private readonly List<DefenderLiveEvidence> defenderRecordingSamples = [];
-    private readonly List<HitchEvent> defenderRecordingHitches = [];
+    private DefenderCaptureEvidence defenderCaptureEvidence = new();
     private Task? defenderRecordingTask;
     private CancellationTokenSource? defenderRecordingCancellation;
     private bool defenderRecordingActive;
+    private DateTime defenderLastObservedTime = DateTime.MinValue;
     private string? defenderRecordingDirectory;
 
-    private void ApplyDefenderPerformance(MonitorSnapshot snapshot)
+    private void ObserveDefenderPerformance(MonitorSnapshot snapshot, bool samplePaused)
     {
         var evidence = snapshot.Defender ?? DefenderPerformance.Observe(snapshot);
         defenderHistory.Enqueue(evidence);
-        while (defenderHistory.Count > 120 ||
+        while (defenderHistory.Count > 256 ||
             defenderHistory.TryPeek(out var oldest) && snapshot.Time - oldest.Time > TimeSpan.FromSeconds(60))
             defenderHistory.Dequeue();
         if (defenderRecordingActive)
-        {
-            if (defenderRecordingSamples.Count < 240) defenderRecordingSamples.Add(evidence);
-            foreach (var hitch in snapshot.NewHitches.Where(hitch => hitch.ProcessId == snapshot.Target?.ProcessId))
-                if (defenderRecordingHitches.Count < 2000) defenderRecordingHitches.Add(hitch);
-        }
+            defenderCaptureEvidence.Add(snapshot, evidence);
 
-        if (!paused) defenderDisplayedSnapshot = snapshot;
-        RenderDefenderLive();
+        if (!paused && !samplePaused) defenderDisplayedSnapshot = snapshot;
+        defenderLastObservedTime = snapshot.Time;
     }
 
     private void RefreshDefenderView()
@@ -81,6 +77,8 @@ public sealed partial class MainWindow
             ? "No overlap observed in the last minute; missing data can hide activity or hitches."
             : $"{recent.Length} overlapping samples in the last minute. Not proof of cause.";
         DefenderLiveStatus.Text = $"Sample {evidence.Time:T} | Known components only; protection work is not fully measured." +
+            (uiSnapshotLoss > 0 ? $"\nUI history incomplete: {uiSnapshotLoss:N0} sample(s) lost." : "") +
+            (uiSchedulingFailures > 0 ? $"\nUI refresh delayed by {uiSchedulingFailures:N0} scheduling failure(s)." : "") +
             (evidence.DriverInventory?.Error is { } error ? $"\nDriver inventory: {error}" : "") +
             (evidence.DriverInventory?.FilterStackError is { } filterError ? $"\nFilter inventory: {filterError}" : "") +
             (recent.Length == 0 ? "" : "\n" + string.Join("\n", recent.TakeLast(3).Select(item =>
@@ -106,8 +104,7 @@ public sealed partial class MainWindow
 
     private async Task RecordDefenderPerformanceAsync()
     {
-        defenderRecordingSamples.Clear();
-        defenderRecordingHitches.Clear();
+        defenderCaptureEvidence = new();
         defenderRecordingCancellation = CancellationTokenSource.CreateLinkedTokenSource(investigationShutdown.Token);
         defenderRecordingActive = true;
         DefenderRecordButton.IsEnabled = false;
@@ -119,14 +116,26 @@ public sealed partial class MainWindow
         try
         {
             var result = await DefenderPerformanceService.RecordAsync(30, progress, defenderRecordingCancellation.Token);
+            // Let the ordered UI consumer catch up past the trace interval and the normal
+            // delayed hitch-analysis window before freezing the context file.
+            var drainUntil = Environment.TickCount64 + 15_000;
+            while (!closed && !DefenderCaptureEvidence.ReachedWatermark(defenderLastObservedTime, result.Report.End) && Environment.TickCount64 < drainUntil)
+                await Task.Delay(100, defenderRecordingCancellation.Token);
+            var uiDrainComplete = DefenderCaptureEvidence.ReachedWatermark(defenderLastObservedTime, result.Report.End);
             defenderRecordingActive = false;
             var report = result.Report;
-            var samples = defenderRecordingSamples.Where(sample => sample.Time >= report.Start && sample.Time <= report.End).ToArray();
-            var hitches = defenderRecordingHitches.Where(hitch => hitch.Time >= report.Start && hitch.Time <= report.End).ToArray();
+            var samples = defenderCaptureEvidence.Samples(report.Start, report.End);
+            var hitches = defenderCaptureEvidence.Hitches(report.Start, report.End);
             var context = new
             {
                 Scope = "Antimalware engine scan events plus known Defender process, file-filter and DPC/ISR samples; not complete WFP/AMSI/behavior cost.",
                 result.EventsLost,
+                SampleLimitReached = defenderCaptureEvidence.SampleLimitReached,
+                HitchLimitReached = defenderCaptureEvidence.HitchLimitReached,
+                UiSamplesLost = defenderCaptureEvidence.UiSamplesLost,
+                UiDrainComplete = uiDrainComplete,
+                HitchCoverageVerified = false,
+                UiEvidenceLimitation = "Late hitch delivery beyond the UI drain watermark may be absent.",
                 Samples = samples,
                 TargetHitches = hitches,
             };
@@ -143,12 +152,17 @@ public sealed partial class MainWindow
             DefenderRecordingStatus.Text = "Saved. Protection unchanged.";
             var coverage = $"Trace events lost: {result.EventsLost}. " +
                 (result.EventsLost > 0 ? "Evidence is incomplete; absence cannot rule out impact. " : "") +
-                (defenderRecordingHitches.Count >= 2000 ? "Target hitch retention limit reached; overlap counts are partial. " : "");
+                (defenderCaptureEvidence.UiSamplesLost > 0 ? $"UI queue lost {defenderCaptureEvidence.UiSamplesLost} samples; responsiveness evidence is partial. " : "") +
+                (!uiDrainComplete ? "UI did not reach the post-capture watermark; responsiveness evidence is partial. " : "") +
+                (defenderCaptureEvidence.SampleLimitReached ? "Sample retention limit reached; responsiveness samples may be partial. " : "") +
+                (defenderCaptureEvidence.HitchLimitReached ? "Target hitch retention limit reached; overlap counts are partial. " : "") +
+                "Hitches delivered after the UI drain watermark may be absent. ";
             DefenderReportStatus.Text = report.ScanCount == 0
                 ? "No scan events captured."
                 : $"{report.ScanCount} events | {report.TotalMs:0.00} ms total | {report.MaximumMs:0.00} ms longest\n" +
                     $"{overlap}/{hitches.Length} target hitches overlapped scans. Not proof of cause.";
-            if (result.EventsLost > 0 || defenderRecordingHitches.Count >= 2000)
+            DefenderReportStatus.Text += "\nHitch coverage unverified; late events may be missing.";
+            if (result.EventsLost > 0 || defenderCaptureEvidence.UiSamplesLost > 0 || !uiDrainComplete || defenderCaptureEvidence.SampleLimitReached || defenderCaptureEvidence.HitchLimitReached)
                 DefenderReportStatus.Text += "\nPartial evidence - see details.";
             DefenderReportDetails.Text = "Antimalware engine events only; not all protection work.\n" +
                 "Component activity: responsiveness.json.\n" +

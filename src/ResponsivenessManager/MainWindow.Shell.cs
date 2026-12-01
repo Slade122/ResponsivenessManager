@@ -128,6 +128,7 @@ public sealed partial class MainWindow
         }
         var verdictVisibility = settings.VerdictEnabled ? Visibility.Visible : Visibility.Collapsed;
         VerdictHeadline.Visibility = verdictVisibility;
+        VerdictUpdated.Visibility = verdictVisibility;
         VerdictExplanation.Visibility = verdictVisibility;
         VerdictAccent.Visibility = verdictVisibility;
         if (currentTab is >= 0 and < TabCount && tabs[currentTab] is not null && !IsTabEnabled(currentTab)) SelectTab(OverviewTab);
@@ -138,8 +139,8 @@ public sealed partial class MainWindow
     private NavigationButton CreateNavigationButton(string label, Color accent, string automationId, Action select, string? toolTip = null)
     {
         var text = new TextBlock { Text = label, FontSize = ResponsivenessManager.Services.Ui.FontSize(12), FontWeight = FontWeights.Normal, VerticalAlignment = VerticalAlignment.Center };
-        var badgeText = new TextBlock { FontSize = ResponsivenessManager.Services.Ui.FontSize(10), FontWeight = FontWeights.SemiBold, Foreground = ThemePalette.Brush(ThemePalette.BadgeForeground) };
-        var badge = new Border { Padding = new Thickness(5, 0, 5, 0), CornerRadius = new CornerRadius(3), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, Child = badgeText };
+        var badgeText = new TextBlock { FontSize = ResponsivenessManager.Services.Ui.FontSize(10), FontWeight = FontWeights.SemiBold, Foreground = ThemePalette.Brush(ThemePalette.BadgeForeground), TextAlignment = TextAlignment.Center };
+        var badge = new Border { MinWidth = 30, Padding = new Thickness(5, 0, 5, 0), CornerRadius = new CornerRadius(3), VerticalAlignment = VerticalAlignment.Center, Opacity = 0, IsHitTestVisible = false, Child = badgeText };
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Padding = new Thickness(12, 7, 8, 7) };
         header.Children.Add(text);
         header.Children.Add(badge);
@@ -236,9 +237,9 @@ public sealed partial class MainWindow
     private void SetTabBadge(int index, int count, Brush brush)
     {
         if (tabs[index] is not { } tab) return;
-        tab.Badge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        tab.Badge.Opacity = count > 0 ? 1 : 0;
         tab.Badge.Background = brush;
-        tab.BadgeText.Text = count.ToString(CultureInfo.InvariantCulture);
+        tab.BadgeText.Text = count > 0 ? count.ToString(CultureInfo.InvariantCulture) : "";
     }
 
     private void SetUpTitleBar()
@@ -448,6 +449,7 @@ public sealed partial class MainWindow
     private void Pause_Click(object sender, RoutedEventArgs e)
     {
         paused = !paused;
+        snapshotPauseTimeline.Change(Environment.TickCount64, paused);
         pausedMonitorSnapshot = paused ? lastSnapshot : null;
         RefreshCpuMap();
         PauseMenuItem.IsChecked = paused;
@@ -464,8 +466,11 @@ public sealed partial class MainWindow
             }
             if (!paused)
             {
-                ApplyVerdict(snapshot);
-                ApplyResources(snapshot);
+                if (!lastSnapshotWasPaused)
+                {
+                    ApplyVerdict(snapshot);
+                    ApplyResources(snapshot);
+                }
                 ApplyVisibleTables(snapshot);
             }
 
@@ -493,7 +498,7 @@ public sealed partial class MainWindow
 
         if (lastSnapshot is { } snapshot)
         {
-            ApplyVerdict(snapshot);
+            if (!lastSnapshotWasPaused) ApplyVerdict(snapshot);
             ApplyVisibleTables(snapshot);
             ApplyMonitor(snapshot);
             ApplyStatus(snapshot);
@@ -571,7 +576,7 @@ public sealed partial class MainWindow
 
     private void Root_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Escape && engine.PinnedProcessId is not null)
+        if (e.Key == VirtualKey.Escape && (engine.PinnedProcessId is not null || UnpinButton.Visibility == Visibility.Visible))
         {
             Unpin();
             e.Handled = true;
@@ -1050,7 +1055,7 @@ public sealed partial class MainWindow
     {
         var rows = new (string Term, string Text)[]
         {
-            ("Verdict", "Last 10 s; color reflects the strongest reported signal."),
+            ("Verdict", "Shows response symptoms and serious recent errors; other observations remain in Details. UI response, CPU-ready p99 and supported latency are compared with the preceding 60 s when available. The display summarizes up to 5 s and refreshes every 2 s; signals use different measurement windows."),
             ("PRESENTS/S / 1% LOW", "Present calls/s, not displayed frames. 1% low converts the mean slowest 1% of intervals to calls/s."),
             ("LATENCY", "Source-specific FrameOverlay timing (ms), not a physical input/display measurement."),
             ("HITCHES", "Slow Present intervals, last 10 s. Evidence is not proof of cause."),

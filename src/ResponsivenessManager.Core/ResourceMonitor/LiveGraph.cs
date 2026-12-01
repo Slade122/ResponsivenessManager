@@ -10,6 +10,13 @@ public sealed class LiveGraphHistory
     private ulong? gpuLuid;
     private long? lastTimestamp;
 
+    public void AddGap(long milliseconds, DateTime time)
+    {
+        if (lastTimestamp is { } last && milliseconds <= last) return;
+        lastTimestamp = milliseconds;
+        history.Add(milliseconds, time, new Dictionary<string, double?>());
+    }
+
     public bool Add(MonitorSnapshot snapshot)
     {
         if (lastTimestamp is { } last && snapshot.MonotonicMilliseconds <= last) return false;
@@ -53,7 +60,10 @@ public static class LiveGraph
         new("disk-write", "Disk write", "Storage", "MB/s", s => s.System is { DiskAvailable: true } t ? t.DiskWriteMBps : null),
         new("download", "Download", "Network", "Mbps", s => s.System is { NetworkAvailable: true } t ? t.NetworkReceiveMbps : null),
         new("upload", "Upload", "Network", "Mbps", s => s.System is { NetworkAvailable: true } t ? t.NetworkTransmitMbps : null),
-        new("gateway", "Gateway round trip", "Network", "ms", s => s.GatewayPing?.RoundTripMs),
+        new("gateway", "Gateway probe elapsed", "Network", "ms", s =>
+            s.GatewayPing is { ProbeTimeMs: >= 0 and var elapsed } gateway &&
+            double.IsFinite(elapsed) && s.Time >= gateway.Time && s.Time - gateway.Time < TimeSpan.FromSeconds(5)
+                ? elapsed : null),
     ];
 
     public static IReadOnlyDictionary<string, double?> Read(MonitorSnapshot snapshot) =>

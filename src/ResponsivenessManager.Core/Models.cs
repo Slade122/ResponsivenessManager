@@ -62,9 +62,9 @@ public sealed record ProcessRow(
     public double CpuMinuteAverage { get; init; }
     [JsonIgnore]
     public Recording.ProcessIdentity? Identity { get; init; }
-    /// <summary>Milliseconds per second this process's threads spent ready but waiting for a core; null without lossless kernel tracing.</summary>
+    /// <summary>Estimated p99 ready-to-running wait over a delayed event-time second; null without sufficient observations.</summary>
     public double? CpuWaitP99Ms { get; init; }
-    /// <summary>Longest single ready-to-running wait of any of this process's threads this second.</summary>
+    /// <summary>Longest observed ready-to-running wait in the same delayed event-time second.</summary>
     public double? CpuWaitLongestMs { get; init; }
     [JsonIgnore]
     public double? DiskReadRateMBps => Rate(DiskReadMBps);
@@ -125,6 +125,10 @@ public sealed record MonitorSnapshot(
     long MonotonicMilliseconds = 0,
     double SampleSeconds = 0)
 {
+    /// <summary>Target request captured before this sample; used to discard queued obsolete target displays.</summary>
+    [JsonIgnore]
+    public long TargetRequestVersion { get; init; }
+
     /// <summary>Machine busy time (non-idle share); MachineCpuPercent is utility. Null when no busy-time source reported.</summary>
     public double? MachineBusyPercent { get; init; }
     /// <summary>True when MachineCpuPercent came from % Processor Utility; false when it fell back to busy time.</summary>
@@ -148,13 +152,18 @@ public sealed record MonitorSnapshot(
     public IReadOnlyList<Recording.ProcessLaunchEvidence> Launches { get; init; } = [];
     public IReadOnlyList<Recording.GpuCreationEvidence> GpuCreations { get; init; } = [];
     public IReadOnlyList<Recording.InterruptDriverEvidence> InterruptDrivers { get; init; } = [];
+    /// <summary>End of the delayed one-second kernel event-time window, in monotonic ticks.</summary>
+    public long? KernelEventWindowEndTicks { get; init; }
+    public double? KernelDriverSampleSeconds { get; init; }
+    public long? KernelDriverWindowEndTicks { get; init; }
+    public long? FilterWindowEndTicks { get; init; }
     /// <summary>File-system minifilters over the recent 10 s, most slow callbacks first; empty without filter tracing.</summary>
     public IReadOnlyList<FilterRow> FileSystemFilters { get; init; } = [];
     public bool FilterTracing { get; init; }
     public DefenderDriverInventorySnapshot? DefenderDriverInventory { get; init; }
     public IReadOnlyList<Recording.InterruptDriverEvidence> DefenderInterruptDrivers { get; init; } = [];
     public DefenderLiveEvidence? Defender { get; init; }
-    /// <summary>Busiest logical processor's DPC + ISR time from exact kernel event durations; null without lossless kernel tracing.</summary>
+    /// <summary>Legacy exact kernel interrupt reading; unavailable when event arrival windows cannot establish event-time coverage.</summary>
     public double? KernelMaxCoreInterruptPercent { get; init; }
     /// <summary>Frame gaps this second without steady frames on both sides; counted, not listed as hitches.</summary>
     public int NewUnconfirmedHitchGaps { get; init; }

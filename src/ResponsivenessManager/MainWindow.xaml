@@ -198,6 +198,7 @@
             <StackPanel x:Name="VerdictTextPanel" Grid.Column="1" Padding="16,14,16,14" Spacing="4">
                 <TextBlock x:Name="VerdictHeadline" Text="Starting" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap"
                            MaxLines="2" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Text, ElementName=VerdictHeadline}" />
+                <TextBlock x:Name="VerdictUpdated" FontSize="11" Foreground="{ThemeResource LabelBrush}" />
                 <StackPanel x:Name="VerdictExplanation" Spacing="8">
                     <ToggleButton x:Name="VerdictDetailsToggle" IsChecked="False" Click="VerdictDetails_Click"
                                   Background="Transparent" BorderThickness="0" Padding="0,4" MinHeight="24"

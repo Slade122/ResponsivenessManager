@@ -24,6 +24,68 @@ public sealed class SettingsCompatibilityTests
         Assert.False(ResponsivenessManager.Services.AppSettings.TryImportJson("{\"CpuMeasurement\":\"Guess\"}", out _, out _));
     }
 
+    [Theory]
+    [InlineData(250)]
+    [InlineData(500)]
+    [InlineData(1000)]
+    [InlineData(2000)]
+    public void SettingsImportAcceptsSupportedSampleIntervals(int interval)
+    {
+        Assert.True(ResponsivenessManager.Services.AppSettings.TryImportJson(
+            $"{{\"SampleIntervalMilliseconds\":{interval}}}", out var settings, out _));
+        Assert.Equal(interval, settings!.SampleIntervalMilliseconds);
+    }
+
+    [Fact]
+    public void InvalidSampleIntervalIsRejectedOnImportAndOldSettingsDefaultToOneSecond()
+    {
+        Assert.False(ResponsivenessManager.Services.AppSettings.TryImportJson(
+            "{\"SampleIntervalMilliseconds\":300}", out _, out _));
+        Assert.True(ResponsivenessManager.Services.AppSettings.TryImportJson("{}", out var settings, out _));
+        Assert.Equal(1000, settings!.SampleIntervalMilliseconds);
+    }
+
+    [Fact]
+    public void SampleIntervalSurvivesSettingsSerialization()
+    {
+        var original = new ResponsivenessManager.Services.AppSettings { SampleIntervalMilliseconds = 250 };
+        var json = System.Text.Json.JsonSerializer.Serialize(original, ResponsivenessManager.Services.SettingsJsonContext.Default.AppSettings);
+        Assert.True(ResponsivenessManager.Services.AppSettings.TryImportJson(json, out var settings, out _));
+        Assert.Equal(250, settings!.SampleIntervalMilliseconds);
+    }
+
+    [Fact]
+    public void InvalidSavedIntervalFallsBackWithoutLosingOtherSettings()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, "{\"SampleIntervalMilliseconds\":300,\"Tab\":7}");
+            var settings = ResponsivenessManager.Services.AppSettings.Load(path);
+            Assert.Equal(1000, settings.SampleIntervalMilliseconds);
+            Assert.Equal(7, settings.Tab);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task SampleTimerAppliesIntervalChanges()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        foreach (var interval in new[] { 250, 500, 1000, 2000, 250 })
+        {
+            var start = System.Diagnostics.Stopwatch.GetTimestamp();
+            Assert.True(await ResponsivenessManager.Core.MonitorEngine.WaitForNextSample(timer, interval, timeout.Token));
+            var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            Assert.InRange(elapsed, interval * 0.6, interval * 4 + 1000);
+            Assert.Equal(TimeSpan.FromMilliseconds(interval), timer.Period);
+        }
+    }
+
     [Fact]
     public void SettingsImportRejectsMalformedJson()
     {

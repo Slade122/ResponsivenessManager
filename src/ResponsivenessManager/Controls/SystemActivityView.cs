@@ -30,6 +30,7 @@ internal sealed class SystemActivityView : Grid
     private bool active;
     private double? hoverFraction;
     private int axisMinutes;
+    private long renderEnd;
 
     public SystemActivityView()
     {
@@ -96,10 +97,10 @@ internal sealed class SystemActivityView : Grid
 
     private void Hover(double fraction)
     {
-        if (snapshot is null || resources.Count == 0) return;
+        if (snapshot is null || resources.Count == 0 || renderEnd == 0) return;
         hoverFraction = fraction;
         var milliseconds = resources[0].HistoryMinutes * 60_000 * (1 - fraction);
-        var end = Environment.TickCount64;
+        var end = renderEnd;
         position.Text = $"History  {snapshot.Time.AddMilliseconds(end - snapshot.MonotonicMilliseconds - milliseconds):HH:mm:ss}";
         foreach (var row in rows.Values) row.Hover(fraction, end - milliseconds);
     }
@@ -119,7 +120,7 @@ internal sealed class SystemActivityView : Grid
             lanes.Children.Remove(rows[removed]);
             rows.Remove(removed);
         }
-        var end = Environment.TickCount64;
+        var end = renderEnd = Environment.TickCount64;
         foreach (var resource in resources)
         {
             if (!rows.TryGetValue(resource, out var row))
@@ -194,6 +195,7 @@ internal sealed class ActivityLane : Grid
     private IReadOnlyList<MetricHistoryPoint> points = [];
     private string liveText = "--";
     private double graphMaximum = 100;
+    private long renderEnd;
     private bool hasGraphScale;
 
     public ActivityLane(ResourceInstrument resource, Action select, Action<double> hover, Action endHover)
@@ -379,9 +381,10 @@ internal sealed class ActivityLane : Grid
         void Marker(Border marker, double? measured)
         {
             marker.Visibility = hasGraphScale && measured is >= 0 && double.IsFinite(measured.Value) ? Visibility.Visible : Visibility.Collapsed;
-            if (marker.Visibility == Visibility.Visible)
+            if (marker.Visibility == Visibility.Visible && point is not null)
             {
-                Canvas.SetLeft(marker, Math.Clamp(plot.ActualWidth * fraction - 2.5, 0, Math.Max(0, plot.ActualWidth - 5)));
+                var sampleFraction = 1 - (renderEnd - point.MonotonicMilliseconds) / (resource.HistoryMinutes * 60_000d);
+                Canvas.SetLeft(marker, Math.Clamp(plot.ActualWidth * sampleFraction - 2.5, 0, Math.Max(0, plot.ActualWidth - 5)));
                 Canvas.SetTop(marker, Math.Clamp(2 + (plot.ActualHeight - 4) * (1 - Math.Clamp(measured!.Value / graphMaximum, 0, 1)) - 2.5,
                     0, Math.Max(0, plot.ActualHeight - 5)));
             }
@@ -399,6 +402,7 @@ internal sealed class ActivityLane : Grid
 
     public void Update(MonitorSnapshot snapshot, HardwareCounterSample? hardware, long end)
     {
+        renderEnd = end;
         var percent = resource.UsagePercent;
         liveText = resource.Title != "NETWORK" && percent is { } usage ? ResourceInstrument.Quantity(usage, "%")
             : resource.Value is { } measured ? ResourceInstrument.Quantity(measured, resource.Unit) : "--";

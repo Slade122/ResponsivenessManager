@@ -131,6 +131,7 @@ public sealed partial class CpuPerformanceCounters : IDisposable
     private nint query;
     private nint utility;
     private long lastCollectMilliseconds;
+    private bool sampled;
 
     public static int ActiveProcessorCount => checked((int)GetActiveProcessorCount(ushort.MaxValue));
 
@@ -219,11 +220,18 @@ public sealed partial class CpuPerformanceCounters : IDisposable
             return ReportedClockSnapshot(errors);
         }
 
+        if (sampled)
+        {
+            long remaining;
+            while ((remaining = MinimumIntervalMilliseconds - (Environment.TickCount64 - lastCollectMilliseconds)) > 0)
+                Thread.Sleep((int)remaining);
+        }
         var status = PdhCollectQueryData(query);
         var collected = Environment.TickCount64;
         // Rate counters over a few milliseconds (first sample after creation) read as 0 or 100; report them as unknown.
         var settled = collected - lastCollectMilliseconds >= MinimumIntervalMilliseconds;
         lastCollectMilliseconds = collected;
+        sampled = true;
         if (status != 0)
         {
             errors.Add($"CPU sample unavailable (PDH 0x{status:X8}).");
@@ -311,6 +319,7 @@ public sealed partial class CpuPerformanceCounters : IDisposable
         var (_, machineScale) = UtilityLoad(machineBusy, machineUtility);
         return new(DateTime.Now, readings, errors.Count == 0 ? null : string.Join(" ", errors))
         {
+            MonotonicMilliseconds = collected,
             UtilityPercent = machineUtility is { } work ? Math.Max(0, work) : null,
             BusyPercent = machineBusy,
             UtilityScale = machineScale,

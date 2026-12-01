@@ -229,4 +229,19 @@ public sealed class LiveGraphTests
         Assert.Equal(0d, values["gpu"]);
         Assert.Equal(12d, values["memory"]);
     }
+
+    [Fact]
+    public void GatewayGraphUsesFreshProbeElapsedTimeInsteadOfRoundedWindowsRtt()
+    {
+        var now = DateTime.Now;
+        var snapshot = new MonitorSnapshot(now, null, null, 0, [], [], [], 0,
+            new Verdict(Severity.Good, 0, "", "", []), new CollectorStatus(false, false, null, 0, 0, 0, 0))
+        {
+            GatewayPing = new(now, "192.0.2.1", 0, "Reply") { ProbeTimeMs = 0.6 },
+        };
+        Assert.Equal(0.6, LiveGraph.Read(snapshot)["gateway"]);
+        Assert.Null(LiveGraph.Read(snapshot with { Time = now.AddSeconds(5) })["gateway"]);
+        Assert.Null(LiveGraph.Read(snapshot with { Time = now.AddSeconds(-1) })["gateway"]);
+        Assert.Null(LiveGraph.Read(snapshot with { GatewayPing = snapshot.GatewayPing with { ProbeTimeMs = double.NaN } })["gateway"]);
+    }
 }

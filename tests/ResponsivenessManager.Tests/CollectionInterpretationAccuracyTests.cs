@@ -61,6 +61,79 @@ public sealed class CollectionInterpretationAccuracyTests
         Assert.Contains("No continuous Present data or completed UI response check", result.Detail);
     }
 
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(-1)]
+    public void InvalidResponseMeasurementsCannotEstablishResponsiveness(double value)
+    {
+        var target = new TargetSummary(42, "app", false, null, value, "estimate", null);
+        var row = new ProcessRow(42, "app", 0, 0, value, false, 0, 0, null, null, 0, 0, true);
+
+        var result = VerdictEngine.Evaluate(new(target, row, null, 0, null, [], []));
+
+        Assert.Equal(Severity.Notice, result.Severity);
+        Assert.Contains("response data unavailable", result.Headline);
+        Assert.DoesNotContain(result.Findings, finding => finding.Title.Contains("NaN") || finding.Title.Contains("Infinity"));
+    }
+
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(0)]
+    public void InvalidPresentRateDoesNotEstablishResponsiveness(double rate)
+    {
+        var frames = new FrameStats(rate, 30, 10, 20, 0, 100);
+        var target = new TargetSummary(42, "app", false, frames, null, null, null);
+
+        var result = VerdictEngine.Evaluate(new(target, null, null, 0, null, [], []));
+
+        Assert.Contains("response data unavailable", result.Headline);
+    }
+
+    [Fact]
+    public void NonFiniteSensorValueDoesNotCreateAProblemFinding()
+    {
+        var system = new OverlayTelemetry { CommitPercentAvailable = true, CommitPercent = double.NaN };
+        var result = VerdictEngine.Evaluate(new(null, null, system, 0, null, [], []));
+
+        Assert.DoesNotContain(result.Findings, finding => finding.Title.Contains("Memory commit"));
+        Assert.DoesNotContain("NaN", result.Headline);
+    }
+
+    [Fact]
+    public void QuietCpuWaitIsNotAClaimAboutOverallSystemResponsiveness()
+    {
+        var wait = new CpuWaitSummary(0.2, 20, 100, 1, 0, null, 0);
+        var result = VerdictEngine.Evaluate(new(null, null, null, 0, null, [], []) { CpuWait = wait });
+
+        Assert.Equal(Severity.Notice, result.Severity);
+        Assert.Contains("p99", result.Headline);
+        Assert.Contains("CPU scheduling only", result.Detail);
+        Assert.DoesNotContain("within", result.Headline);
+    }
+
+    [Fact]
+    public void EmptyCpuWaitSampleIsNotReportedAsMeasured()
+    {
+        var wait = new CpuWaitSummary(0, 0, 0, 0, 0, null, 0);
+        var result = VerdictEngine.Evaluate(new(null, null, null, 0, null, [], []) { CpuWait = wait });
+
+        Assert.Contains("response data unavailable", result.Headline);
+        Assert.DoesNotContain("0.0 ms", result.Detail);
+    }
+
+    [Fact]
+    public void FirmwarePowerLimitProducesInvestigationNotASettingChange()
+    {
+        var system = new OverlayTelemetry { CpuPptWatts = 99, CpuPptLimitWatts = 100, CpuPowerLimitsAvailable = true };
+        var result = VerdictEngine.Evaluate(new(null, null, system, 0, null, [], []));
+        var finding = Assert.Single(result.Findings, item => item.Title.Contains("firmware limit"));
+
+        Assert.Contains("does not prove", finding.Detail);
+        Assert.DoesNotContain("Raise", finding.Detail);
+    }
+
     [Fact]
     public void OnDemandPresentsCannotEstablishResponsiveness()
     {

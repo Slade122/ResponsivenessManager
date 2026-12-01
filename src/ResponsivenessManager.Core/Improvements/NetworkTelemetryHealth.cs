@@ -26,7 +26,22 @@ public sealed record NetworkTelemetryHealth(string Label, string Summary, string
                 RequiresElevation: !native);
         }
 
-        if (telemetry.NetworkFlowLostEvents > 0)
+        if (native)
+        {
+            var loss = telemetry.NetworkFlowTraceLoss;
+            if (loss is { NewEventsLost: > 0 } or { NewRealTimeBuffersLost: > 0 })
+            {
+                // This is a shared-collector warning, never evidence of network-specific loss.
+                return new("WARN", "The combined kernel/Present trace reports recent ETW loss; network impact is unknown. " + interfaceStatus,
+                    "Combined-session loss cannot be attributed to network traffic or a particular delayed I/O window. Traffic completeness remains unverified. These are missing ETW measurements, not dropped network packets.");
+            }
+            if (loss is not { NewEventsLost: 0, NewRealTimeBuffersLost: 0 })
+            {
+                return new("OFF", "Native trace loss status is unknown. " + interfaceStatus,
+                    $"Collection status: {status ?? "no status supplied"}. Historical combined-session totals do not establish current network loss.");
+            }
+        }
+        else if (telemetry.NetworkFlowLostEvents > 0)
         {
             return new("LOST", $"Per-app collection reports {telemetry.NetworkFlowLostEvents} missed activity records. " + interfaceStatus,
                 "App traffic totals are incomplete because some activity records were missed. These are missing measurements, not dropped network packets.");
@@ -34,8 +49,10 @@ public sealed record NetworkTelemetryHealth(string Label, string Summary, string
 
         if (telemetry.NetworkFlowAvailable)
         {
-            return new("ACTIVE", "Foreground-app network flow is being collected. " + interfaceStatus,
-                native ? "Readings follow the foreground app's busiest observed endpoint. Peer RTT is separate and may be unavailable."
+            return new("ACTIVE", (native
+                    ? "Observed foreground-app network traffic is available; completeness is unverified. "
+                    : "Foreground-app network flow is being collected. ") + interfaceStatus,
+                native ? "Readings follow the foreground app's busiest observed endpoint. No new combined kernel/Present loss was reported; this does not prove the delayed traffic window is lossless. Peer RTT is separate and may be unavailable."
                     : "Readings follow the foreground app. Bring the app you want to check to the front.");
         }
 

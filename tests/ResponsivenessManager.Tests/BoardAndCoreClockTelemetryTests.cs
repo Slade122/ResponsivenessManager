@@ -117,12 +117,18 @@ public sealed class BoardAndCoreClockTelemetryTests
         Assert.Contains(oldVerdict.Findings, finding => finding.History && finding.Title.Contains("corrected hardware error"));
 
         var recent = new HardwareErrorSummary(true, null, 30, [old, old with { Time = DateTime.Now.AddHours(-1) }]);
-        Assert.Contains("hardware error", VerdictEngine.Evaluate(new(null, null, new OverlayTelemetry(), 0, null, [], []) { HardwareErrors = recent }).Headline);
+        var recentVerdict = VerdictEngine.Evaluate(new(null, null, new OverlayTelemetry(), 0, null, [], []) { HardwareErrors = recent });
+        Assert.DoesNotContain("hardware error", recentVerdict.Headline);
+        Assert.Contains(recentVerdict.Findings, finding => finding.Title.Contains("corrected hardware error"));
         Assert.Contains(Findings(new OverlayTelemetry(), recent), finding => finding.Severity == Severity.Problem && finding.Title.Contains("1 in the last 24 h"));
 
         var fatal = new HardwareErrorSummary(true, null, 30, [old with { Kind = HardwareErrorKind.Fatal }]);
         Assert.Equal(1, fatal.Fatal);
         Assert.Contains(Findings(new OverlayTelemetry(), fatal), finding => finding.Severity == Severity.Problem && finding.Title.Contains("uncorrected"));
+        var recentFatal = new HardwareErrorSummary(true, null, 30, [old with { Kind = HardwareErrorKind.Fatal, Time = DateTime.Now.AddMinutes(-1) }]);
+        var fatalVerdict = VerdictEngine.Evaluate(new(null, null, new OverlayTelemetry(), 0, null, [], []) { HardwareErrors = recentFatal });
+        Assert.Equal(Severity.Problem, fatalVerdict.Severity);
+        Assert.Contains("uncorrected hardware error", fatalVerdict.Headline);
 
         Assert.DoesNotContain(Findings(new OverlayTelemetry(), new HardwareErrorSummary(true, null, 30, [])), finding => finding.Title.Contains("WHEA"));
         Assert.DoesNotContain(Findings(new OverlayTelemetry(), HardwareErrorSummary.Unavailable("denied")), finding => finding.Title.Contains("WHEA"));

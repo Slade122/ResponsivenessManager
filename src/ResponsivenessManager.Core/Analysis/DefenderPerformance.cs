@@ -37,12 +37,19 @@ public sealed record DefenderLiveEvidence(
     public double? InterruptMsPerSecond { get; init; }
     public double? CurrentInterruptMs { get; init; }
     public DefenderDriverInventorySnapshot? DriverInventory { get; init; }
+    public bool IoWindowDelayed { get; init; }
+    public bool InterruptWindowDelayed { get; init; }
     public bool ActivityObserved => CpuPercent > 0 || ReadMBps > 0 || WriteMBps > 0 ||
         ReceiveMbps > 0 || SendMbps > 0 || CurrentInterruptMs > 0 ||
         Processes.Any(process => process.CpuPercent > 0 || process.ReadMBps > 0 || process.WriteMBps > 0 ||
             process.ReceiveMbps > 0 || process.SendMbps > 0);
     public bool SlowdownObserved => TargetHung || TargetHitches > 0;
-    public bool Coincided => ActivityObserved && SlowdownObserved;
+    public bool Coincided => SlowdownObserved &&
+        (CpuPercent > 0 || Processes.Any(process => process.CpuPercent > 0) ||
+         (!InterruptWindowDelayed && CurrentInterruptMs > 0) ||
+         (!IoWindowDelayed && (ReadMBps > 0 || WriteMBps > 0 || ReceiveMbps > 0 || SendMbps > 0 ||
+             Processes.Any(process => process.ReadMBps > 0 || process.WriteMBps > 0 ||
+                 process.ReceiveMbps > 0 || process.SendMbps > 0))));
 }
 
 public static class DefenderPerformance
@@ -61,6 +68,7 @@ public static class DefenderPerformance
     public static DefenderLiveEvidence Observe(MonitorSnapshot snapshot)
     {
         var reliableKernel = snapshot.Status.KernelSampleComplete;
+        var reliableInterrupts = reliableKernel && snapshot.KernelDriverSampleSeconds is > 0;
         var processes = snapshot.Processes
             .Select(process => (Row: process, Component: DefenderComponents.Process(process.Name)))
             .Where(item => item.Component is not null)
@@ -92,8 +100,8 @@ public static class DefenderPerformance
             return new DefenderDriverActivity(component.Image, component.Role,
                 observed ? "Observed" : state ?? (inventory is { Time: not null, Error: null } ? "Not registered" : "Unknown"),
                 callbacksAvailable && filter is not null ? Valid(filter.LongestMs) : null,
-                reliableKernel && running ? Valid((interrupt?.CorePercent ?? 0) * 10) : null,
-                reliableKernel && running && interrupt is not null ? Valid(interrupt.LongestMs) : null)
+                reliableInterrupts && running ? Valid((interrupt?.CorePercent ?? 0) * 10) : null,
+                reliableInterrupts && running && interrupt is not null ? Valid(interrupt.LongestMs) : null)
             {
                 Filter = callbacksAvailable ? filter : null,
                 Stack = stackIndex >= 0 ? stack[stackIndex] : null,
@@ -118,8 +126,10 @@ public static class DefenderPerformance
             SendMbps = Sum(processes.Select(process => process.SendMbps)),
             InterruptMsPerSecond = Sum(drivers.Where(driver => driver.State is "Running" or "Observed")
                 .Select(driver => driver.InterruptMsPerSecond)),
-            CurrentInterruptMs = reliableKernel
+            CurrentInterruptMs = reliableInterrupts
                 ? Sum(snapshot.DefenderInterruptDrivers.Select(driver => (double?)driver.TotalMs)) ?? 0 : null,
+            IoWindowDelayed = snapshot.KernelEventWindowEndTicks.HasValue,
+            InterruptWindowDelayed = snapshot.KernelDriverWindowEndTicks.HasValue,
             DriverInventory = inventory,
         };
     }

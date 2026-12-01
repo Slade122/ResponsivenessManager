@@ -46,7 +46,7 @@ public static class ResponsivenessImpact
         }
         if (row.DiskLatencyMs is { } latency && Heat.DiskLatency.Level(latency) * 0.7 is var diskLevel && diskLevel * 100 >= DisplayFloor)
         {
-            (parts ??= []).Add((diskLevel, $"disk requests average {latency:0} ms"));
+            (parts ??= []).Add((diskLevel, $"recent disk requests average {latency:0} ms (delayed estimate)"));
         }
 
         if (parts is null) return ImpactScore.None;

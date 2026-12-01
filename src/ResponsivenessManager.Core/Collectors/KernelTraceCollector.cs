@@ -112,17 +112,30 @@ public sealed class KernelWindow
     public Dictionary<int, (long FirstTicks, int Devices, int Contexts)> GpuCreations { get; } = [];
     /// <summary>DPC + ISR milliseconds per logical processor, from exact event durations.</summary>
     public Dictionary<int, double> CoreInterruptMs { get; } = [];
-    /// <summary>Ready-to-running waits per process (all threads) and machine-wide, from context switches.</summary>
+    /// <summary>Ready waits in the most recent available delayed event-time second.</summary>
     public Dictionary<int, ReadyWaitStats> ReadyWait { get; set; } = [];
     public ReadyWaitStats MachineReadyWait { get; set; } = new();
+    public bool ReadyWaitAvailable { get; set; }
+    internal long ReadyWaitEndTicks { get; set; }
     public long EventCount { get; set; }
     /// <summary>Cumulative events lost by the kernel and graphics sessions since they started.</summary>
     public long EventsLost { get; set; }
     /// <summary>Events lost during this window only; null when the loss counters could not be read.</summary>
     public long? NewEventsLost { get; set; }
+    public CombinedTraceLossWindow NetworkFlowTraceLoss { get; set; } = new(null, null);
     public double ElapsedSeconds { get; set; }
     public TraceHealth? TraceHealth { get; set; }
     public bool TraceStatusAvailable { get; set; } = true;
+    // Independent of the arrival-time driver/filter/event-count interval above.
+    internal IReadOnlyList<KernelIoSnapshot> IoSnapshots { get; set; } = [];
+    internal IReadOnlyList<DriverFilterSecond> DriverSeconds { get; set; } = [];
+    internal IReadOnlyList<DriverFilterSecond> FilterSeconds { get; set; } = [];
+    /// <summary>Why delayed driver seconds are unavailable, including late or partial delivery.</summary>
+    public string? DriverDeliveryIssue { get; internal set; }
+    /// <summary>Why delayed filter seconds are unavailable, including late or partial delivery.</summary>
+    public string? FilterDeliveryIssue { get; internal set; }
+    /// <summary>Why delayed I/O windows were withheld or reset, if known.</summary>
+    public string? IoDeliveryIssue { get; set; }
 }
 
 public sealed record TraceHealth(TraceSessionStatistics Kernel, TraceSessionStatistics Present,
@@ -164,16 +177,16 @@ public sealed class KernelTraceCollector : IDisposable
     public static long PresentRetainTicks => RetainTicks;
 
     private readonly object gate = new();
-    private readonly object filterGate = new();
     private readonly Queue<TimedKernelEvent> timedEvents = new();
     private readonly Dictionary<int, Queue<(long WallTicks, long EventTicks, int ThreadId)>> presentTimes = [];
     private readonly PresentStreamSelector presentStreams = new(RetainTicks);
     private readonly RollingEventHistory eventHistory = new();
     private readonly Dictionary<int, (long Time, int ProcessId, int ThreadId)> runningContexts = [];
     private readonly ReadyWaitTracker readyWaits = new();
-    private readonly object readyGate = new();
-    private Dictionary<int, ReadyWaitStats> readyWaitByProcess = [];
-    private ReadyWaitStats machineReadyWait = new();
+    private readonly ReadyWaitCapture readyWaitCapture = new(EventClock.Now);
+    private readonly KernelIoEventBins ioBins = new(EventClock.Now, 2 * TimeSpan.TicksPerSecond);
+    private readonly DriverFilterCaptureCoordinator driverFilterCapture = new();
+    private bool ioHealthy;
     private CpuApplicationCapture? cpuApplication;
     private CpuSchedulerCapture? cpuScheduler;
     /// <summary>Machine-wide ETW running time; attached only while the ETW CPU measurement is selected.</summary>
@@ -192,13 +205,13 @@ public sealed class KernelTraceCollector : IDisposable
     private readonly Queue<PendingWindow> pendingWindows = [];
     private int omittedWindows;
     private KernelWindow window = new();
-    private KernelWindow filterWindow = new();
     private bool filterTracing;
     private bool filterSharedWithKernel;
     private string? filterError;
     private bool filterAttributionIncomplete;
     // Filter-thread only: pre-operation inits waiting for their completion.
     private readonly Dictionary<MinifilterEvents.CallbackKey, int> pendingFilterInits = [];
+    private long pendingFilterGeneration = -1;
     private TraceEventSession? kernelSession;
     private TraceEventSession? presentSession;
     private FilterTraceSession? filterSession;
@@ -206,11 +219,11 @@ public sealed class KernelTraceCollector : IDisposable
     private Thread? presentThread;
     private Thread? filterThread;
     private long lastDrainTimestamp;
-    private long lastFilterDrainTimestamp;
     private uint? previousKernelLoss;
     private uint? previousPresentLoss;
     private uint? previousFilterLoss;
     private long? previousTotalLoss;
+    private CombinedTraceLossTracker networkFlowLoss = new();
 
     public bool Running { get; private set; }
 
@@ -228,6 +241,7 @@ public sealed class KernelTraceCollector : IDisposable
             filterAttributionIncomplete = false;
             previousKernelLoss = previousPresentLoss = previousFilterLoss = null;
             previousTotalLoss = null;
+            networkFlowLoss = new();
             if (TraceEventSession.IsElevated() != true)
             {
                 Error = "Kernel tracing needs administrator rights.";
@@ -247,33 +261,43 @@ public sealed class KernelTraceCollector : IDisposable
                 KernelTraceEventParser.Keywords.ContextSwitch |
                 KernelTraceEventParser.Keywords.Dispatcher);
             var kernel = kernelSession.Source.Kernel;
+            var readyGeneration = readyWaitCapture.Generation;
+            long EnsureReadyGeneration()
+            {
+                var generation = readyWaitCapture.Generation;
+                if (readyGeneration != generation)
+                {
+                    readyWaits.Clear();
+                    readyGeneration = generation;
+                }
+                return generation;
+            }
             kernel.ThreadCSwitch += data =>
             {
+                var ioGeneration = ioBins.Generation;
+                var driverGeneration = driverFilterCapture.KernelGeneration;
                 var time = EventTimestamp(data);
                 CpuScheduler?.Switch(data.ProcessorNumber, data.NewThreadID, time);
                 CpuApplication?.Switch(data.ProcessorNumber, data.OldThreadID, data.NewProcessID, data.NewThreadID,
                     time, data.TimeStamp.ToFileTime());
                 runningContexts[data.ProcessorNumber] = (time, data.NewProcessID, data.NewThreadID);
+                var generation = EnsureReadyGeneration();
                 readyWaits.SwitchOut(data.OldThreadID, (int)data.OldThreadState is 1 or 7, time);
                 if (data.NewProcessID > 0 && readyWaits.SwitchIn(data.NewThreadID, time) is { } waitMs)
-                {
-                    lock (readyGate)
-                    {
-                        if (!readyWaitByProcess.TryGetValue(data.NewProcessID, out var stats))
-                            readyWaitByProcess[data.NewProcessID] = stats = new ReadyWaitStats();
-                        stats.Add(waitMs);
-                        machineReadyWait.Add(waitMs);
-                    }
-                }
+                    readyWaitCapture.Add(data.NewProcessID, time, waitMs, generation);
+                readyWaitCapture.Observe(time, generation);
                 eventHistory.Switch(data.OldThreadID, data.NewThreadID, time, (int)data.OldThreadState switch
                 {
                     1 or 3 => SchedulerState.Ready,
                     5 => SchedulerState.Waiting,
                     _ => SchedulerState.Unknown,
                 }, (int)data.OldThreadWaitReason, data.ProcessorNumber);
+                ioBins.Observe(time, ioGeneration);
+                driverFilterCapture.ObserveKernel(time, driverGeneration);
             };
             kernel.DispatcherReadyThread += data =>
             {
+                EnsureReadyGeneration();
                 readyWaits.Ready(data.AwakenedThreadID, EventTimestamp(data));
                 // Tens of thousands of wakes per second system-wide; only selected threads are recorded.
                 if (!eventHistory.IsSelected(data.AwakenedThreadID))
@@ -323,14 +347,14 @@ public sealed class KernelTraceCollector : IDisposable
             kernel.DiskIORead += data => OnDisk(data, write: false);
             kernel.DiskIOWrite += data => OnDisk(data, write: true);
             kernel.MemoryHardFault += OnHardFault;
-            kernel.TcpIpRecv += data => OnNetwork(data.ProcessID, data.size, data.saddr, data.daddr, received: true);
-            kernel.TcpIpRecvIPV6 += data => OnNetwork(data.ProcessID, data.size, data.saddr, data.daddr, received: true);
-            kernel.UdpIpRecv += data => OnNetwork(data.ProcessID, data.size, data.saddr, data.daddr, received: true);
-            kernel.UdpIpRecvIPV6 += data => OnNetwork(data.ProcessID, data.size, data.saddr, data.daddr, received: true);
-            kernel.TcpIpSend += data => OnNetwork(data.ProcessID, data.size, data.saddr, data.daddr, received: false);
-            kernel.TcpIpSendIPV6 += data => OnNetwork(data.ProcessID, data.size, data.saddr, data.daddr, received: false);
-            kernel.UdpIpSend += data => OnNetwork(data.ProcessID, data.size, data.saddr, data.daddr, received: false);
-            kernel.UdpIpSendIPV6 += data => OnNetwork(data.ProcessID, data.size, data.saddr, data.daddr, received: false);
+            kernel.TcpIpRecv += data => OnNetwork(data.ProcessID, data.size, data.saddr, data.daddr, true, EventTimestamp(data));
+            kernel.TcpIpRecvIPV6 += data => OnNetwork(data.ProcessID, data.size, data.saddr, data.daddr, true, EventTimestamp(data));
+            kernel.UdpIpRecv += data => OnNetwork(data.ProcessID, data.size, data.saddr, data.daddr, true, EventTimestamp(data));
+            kernel.UdpIpRecvIPV6 += data => OnNetwork(data.ProcessID, data.size, data.saddr, data.daddr, true, EventTimestamp(data));
+            kernel.TcpIpSend += data => OnNetwork(data.ProcessID, data.size, data.saddr, data.daddr, false, EventTimestamp(data));
+            kernel.TcpIpSendIPV6 += data => OnNetwork(data.ProcessID, data.size, data.saddr, data.daddr, false, EventTimestamp(data));
+            kernel.UdpIpSend += data => OnNetwork(data.ProcessID, data.size, data.saddr, data.daddr, false, EventTimestamp(data));
+            kernel.UdpIpSendIPV6 += data => OnNetwork(data.ProcessID, data.size, data.saddr, data.daddr, false, EventTimestamp(data));
 
             presentSession = new TraceEventSession(PresentSessionName) { BufferSizeMB = 16, StopOnDispose = true };
             presentSession.EnableProvider(DxgiProvider, TraceEventLevel.Informational, DxgiAnalyticKeyword,
@@ -347,7 +371,6 @@ public sealed class KernelTraceCollector : IDisposable
                 filterSession.Reader.Source.UnhandledEvents += OnUnhandledKernelEvent;
                 filterThread = StartProcessing(filterSession.Reader, "ETW minifilter");
                 filterTracing = true;
-                lastFilterDrainTimestamp = Stopwatch.GetTimestamp();
             }
             catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException or
                 System.Runtime.InteropServices.COMException or UnauthorizedAccessException or IOException or AggregateException)
@@ -365,9 +388,11 @@ public sealed class KernelTraceCollector : IDisposable
                 filterSharedWithKernel = KernelGroupMask.TryAdd(KernelSessionName, MinifilterEvents.GroupMaskIndex,
                     MinifilterEvents.GroupMaskBits);
                 filterTracing = filterSharedWithKernel;
-                if (filterTracing) lastFilterDrainTimestamp = Stopwatch.GetTimestamp();
-                else filterError += " Shared minifilter tracing also failed.";
+                if (!filterTracing) filterError += " Shared minifilter tracing also failed.";
             }
+            readyWaitCapture.Reset(EventClock.Now);
+            ioBins.Reset(EventClock.Now);
+            ioHealthy = false;
             kernelThread = StartProcessing(kernelSession, "ETW kernel");
             presentThread = StartProcessing(presentSession, "ETW present");
             Running = true;
@@ -396,25 +421,13 @@ public sealed class KernelTraceCollector : IDisposable
             lastDrainTimestamp = now;
             drained.ElapsedSeconds = DrainElapsedSeconds(previous, now);
         }
-        lock (readyGate)
+        if (kernelSession is null || presentSession is null)
         {
-            drained.ReadyWait = readyWaitByProcess;
-            drained.MachineReadyWait = machineReadyWait;
-            readyWaitByProcess = [];
-            machineReadyWait = new();
+            drained.NetworkFlowTraceLoss = networkFlowLoss.Observe(null);
+            FinishIoWindows(drained, EventClock.Now, false);
+            FinishDriverFilterWindows(drained, EventClock.Now, false, false);
+            return drained;
         }
-        lock (filterGate)
-        {
-            var now = Stopwatch.GetTimestamp();
-            foreach (var pair in filterWindow.FilterRoutines)
-                drained.FilterRoutines.Add(pair.Key, pair.Value);
-            drained.EventCount += filterWindow.EventCount;
-            filterWindow = new KernelWindow();
-            drained.FilterElapsedSeconds = DrainElapsedSeconds(lastFilterDrainTimestamp, now);
-            lastFilterDrainTimestamp = now;
-        }
-
-        if (kernelSession is null || presentSession is null) return drained;
         try
         {
             var kernelStats = TraceSessionStatisticsReader.Read(KernelSessionName);
@@ -452,7 +465,87 @@ public sealed class KernelTraceCollector : IDisposable
             Trace.WriteLine($"Kernel trace loss status unavailable: {exception.Message}");
         }
 
+        drained.NetworkFlowTraceLoss = networkFlowLoss.Observe(drained.TraceHealth);
+        var readyNow = EventClock.Now;
+        if (drained.TraceStatusAvailable && drained.NewEventsLost == 0 &&
+            drained.TraceHealth is { KernelConsumerAlive: true, Kernel.Error: null, NewKernelEventsLost: 0,
+                LastSchedulerEventAgeMilliseconds: <= 3500 })
+        {
+            if (readyWaitCapture.Snapshot(readyNow) is { } ready)
+            {
+                drained.ReadyWait = ready.Processes;
+                drained.MachineReadyWait = ready.Machine;
+                drained.ReadyWaitAvailable = true;
+                drained.ReadyWaitEndTicks = ready.EndTicks;
+            }
+        }
+        else readyWaitCapture.Reset(readyNow);
+
+        FinishIoWindows(drained, readyNow);
+        var kernelHealthy = drained.TraceHealth is { KernelConsumerAlive: true, Kernel.Error: null,
+            Kernel.RealTimeBuffersLost: 0, NewKernelEventsLost: 0 };
+        var filterHealthy = drained.FilterTracing && drained.TraceHealth is { } health &&
+            (health.FilterSharedWithKernel ? kernelHealthy : health.NewFilterEventsLost == 0);
+        FinishDriverFilterWindows(drained, readyNow, kernelHealthy, filterHealthy);
         return drained;
+    }
+
+    internal void FinishDriverFilterWindows(KernelWindow drained, long now, bool kernelHealthy, bool filterHealthy)
+    {
+        var delivery = driverFilterCapture.Finish(now, kernelHealthy, filterHealthy);
+        drained.DriverSeconds = delivery.Kernel;
+        drained.FilterSeconds = delivery.Filter;
+        drained.DriverDeliveryIssue = delivery.KernelIssue;
+        drained.FilterDeliveryIssue = delivery.FilterIssue;
+    }
+
+    internal void FinishIoWindows(KernelWindow drained, long now) =>
+        FinishIoWindows(drained, now, drained.TraceStatusAvailable && drained.NewEventsLost == 0 &&
+            drained.NetworkFlowTraceLoss is { NewEventsLost: 0, NewRealTimeBuffersLost: 0 } &&
+            drained.TraceHealth is { KernelConsumerAlive: true, Kernel.Error: null, NewKernelEventsLost: 0 });
+
+    internal void FinishIoWindows(KernelWindow drained, long now, bool healthy)
+    {
+        if (!healthy)
+        {
+            if (ioHealthy) ioBins.Reset(now);
+            ioHealthy = false;
+            drained.IoDeliveryIssue = "Kernel I/O trace health or loss status unavailable.";
+            return;
+        }
+        if (!ioHealthy)
+        {
+            ioBins.Reset(now); // discard data collected during the unverified interval
+            ioHealthy = true;
+            drained.IoDeliveryIssue = "Waiting for a full healthy kernel I/O second.";
+            return;
+        }
+        var status = ioBins.DeliveryStatus;
+        if (status.Late != 0 || status.BeyondRetention != 0 || status.CapacityRejected != 0)
+        {
+            drained.IoDeliveryIssue = $"Kernel I/O delivery incomplete (late {status.Late}, beyond retention {status.BeyondRetention}, rejected {status.CapacityRejected}).";
+            ioBins.Reset(now);
+            return;
+        }
+        var snapshots = new List<KernelIoSnapshot>();
+        while (snapshots.Count < 16 && ioBins.TakeNext(now) is { } snapshot)
+        {
+            if (snapshot.IsPartial || snapshot.LateSinceReset != 0)
+            {
+                drained.IoDeliveryIssue = "Kernel I/O delivery incomplete; buffered seconds discarded.";
+                ioBins.Reset(now);
+                return;
+            }
+            snapshots.Add(snapshot);
+        }
+        status = ioBins.DeliveryStatus;
+        if (status.Late != 0 || status.BeyondRetention != 0 || status.CapacityRejected != 0)
+        {
+            drained.IoDeliveryIssue = $"Kernel I/O delivery incomplete (late {status.Late}, beyond retention {status.BeyondRetention}, rejected {status.CapacityRejected}).";
+            ioBins.Reset(now);
+            return;
+        }
+        drained.IoSnapshots = snapshots;
     }
 
     /// <summary>
@@ -568,45 +661,27 @@ public sealed class KernelTraceCollector : IDisposable
 
     private void OnInterrupt(KernelEventKind kind, ulong routine, double durationMs, TraceEvent data)
     {
+        var generation = driverFilterCapture.KernelGeneration;
+        var eventTicks = EventTimestamp(data);
+        var processId = data.ProcessID >= 0 ? data.ProcessID
+            : runningContexts.TryGetValue(data.ProcessorNumber, out var running) ? running.ProcessId : -1;
         TimedKernelEvent? timed = durationMs >= KeepInterruptMs ? Timed(kind, data, durationMs, routine, -1) : null;
         lock (gate)
         {
             window.EventCount++;
-            if (!window.Routines.TryGetValue(routine, out var stats))
-            {
-                stats = new RoutineStats();
-                window.Routines[routine] = stats;
-            }
-
-            if (kind == KernelEventKind.Dpc)
-            {
-                stats.DpcCount++;
-            }
-            else
-            {
-                stats.IsrCount++;
-            }
-
-            stats.TotalMs += durationMs;
-            stats.Buckets[DurationBuckets.Of(durationMs)]++;
-            window.CoreInterruptMs[data.ProcessorNumber] = window.CoreInterruptMs.GetValueOrDefault(data.ProcessorNumber) + durationMs;
-            if (durationMs > stats.LongestMs)
-            {
-                stats.LongestMs = durationMs;
-                stats.LongestEndTicks = data.TimeStamp.Ticks;
-                stats.LongestCpu = data.ProcessorNumber;
-                stats.LongestProcessId = data.ProcessID >= 0 ? data.ProcessID
-                    : runningContexts.TryGetValue(data.ProcessorNumber, out var running) ? running.ProcessId : -1;
-            }
             if (timed is { } value)
             {
                 Keep(value);
             }
         }
+        driverFilterCapture.AddInterrupt(eventTicks, generation,
+            new(kind, routine, durationMs, data.ProcessorNumber, processId, data.TimeStamp.Ticks));
     }
 
-    internal void OnNetwork(int processId, int bytes, System.Net.IPAddress? source, System.Net.IPAddress? destination, bool received)
+    internal void OnNetwork(int processId, int bytes, System.Net.IPAddress? source, System.Net.IPAddress? destination, bool received,
+        long? eventTicks = null)
     {
+        var generation = ioBins.Generation;
         var remote = received ? source : destination;
         var address = remote is null ? "" : AddressText(remote);
         lock (gate)
@@ -635,6 +710,12 @@ public sealed class KernelTraceCollector : IDisposable
                 endpoint.Sent += bytes;
             }
         }
+        if (eventTicks is { } time)
+        {
+            try { ioBins.AddNetwork(time, generation, processId, bytes, received, address); }
+            catch (ArgumentOutOfRangeException) { ioBins.RejectInvalid(generation); }
+            if (time >= 0) ioBins.Observe(time, generation);
+        }
     }
 
     internal static string AddressText(System.Net.IPAddress address) =>
@@ -642,8 +723,18 @@ public sealed class KernelTraceCollector : IDisposable
 
     private void OnDisk(DiskIOTraceData data, bool write)
     {
+        var generation = ioBins.Generation;
         var durationMs = data.ElapsedTimeMSec;
         var eventEnd = EventTimestamp(data);
+        var priority = data.Priority switch
+        {
+            Microsoft.Diagnostics.Tracing.Parsers.Kernel.IOPriority.Verylow => "Very low",
+            Microsoft.Diagnostics.Tracing.Parsers.Kernel.IOPriority.Low => "Low",
+            Microsoft.Diagnostics.Tracing.Parsers.Kernel.IOPriority.Normal => "Normal",
+            Microsoft.Diagnostics.Tracing.Parsers.Kernel.IOPriority.High => "High",
+            Microsoft.Diagnostics.Tracing.Parsers.Kernel.IOPriority.Critical => "Critical",
+            _ => "",
+        };
         eventHistory.AddIo(data.ThreadID, eventEnd - (long)(durationMs * TimeSpan.TicksPerMillisecond), eventEnd, false);
         TimedKernelEvent? timed = durationMs >= KeepDiskMs ? Timed(KernelEventKind.DiskIo, data, durationMs, 0, data.ProcessID) : null;
         lock (gate)
@@ -665,15 +756,7 @@ public sealed class KernelTraceCollector : IDisposable
 
             file.Count++;
             file.TotalMs += durationMs;
-            file.Priority = data.Priority switch
-            {
-                Microsoft.Diagnostics.Tracing.Parsers.Kernel.IOPriority.Verylow => "Very low",
-                Microsoft.Diagnostics.Tracing.Parsers.Kernel.IOPriority.Low => "Low",
-                Microsoft.Diagnostics.Tracing.Parsers.Kernel.IOPriority.Normal => "Normal",
-                Microsoft.Diagnostics.Tracing.Parsers.Kernel.IOPriority.High => "High",
-                Microsoft.Diagnostics.Tracing.Parsers.Kernel.IOPriority.Critical => "Critical",
-                _ => file.Priority,
-            };
+            if (priority.Length != 0) file.Priority = priority;
             if (write)
             {
                 file.WriteBytes += data.TransferSize;
@@ -687,13 +770,23 @@ public sealed class KernelTraceCollector : IDisposable
                 Keep(value);
             }
         }
+        try { ioBins.AddDisk(eventEnd, generation, data.ProcessID, data.TransferSize, durationMs, write,
+            data.FileName, data.DiskNumber, priority); }
+        catch (ArgumentOutOfRangeException) { ioBins.RejectInvalid(generation); }
+        if (eventEnd >= 0) ioBins.Observe(eventEnd, generation);
     }
 
     private unsafe void OnUnhandledKernelEvent(TraceEvent data)
     {
-        if (data.TaskGuid != MinifilterEvents.FileIoTask)
+        if (data.TaskGuid != MinifilterEvents.FileIoTask || (int)data.Opcode is < 96 or > 99)
         {
             return;
+        }
+        var generation = driverFilterCapture.FilterGeneration;
+        if (generation != pendingFilterGeneration)
+        {
+            pendingFilterInits.Clear();
+            pendingFilterGeneration = generation;
         }
         if ((int)data.Opcode == MinifilterEvents.PreOperationInit && data.ProcessID > 0 &&
             data.EventDataLength >= 24 && pendingFilterInits.Count >= MinifilterEvents.MaxPending)
@@ -703,20 +796,17 @@ public sealed class KernelTraceCollector : IDisposable
         var completion = MinifilterEvents.Read((int)data.Opcode, data.ProcessID, data.TimeStampQPC, Stopwatch.Frequency,
             new ReadOnlySpan<byte>((void*)data.DataStart, data.EventDataLength), pendingFilterInits);
 #pragma warning restore CS0618
-        if (completion is not { } value)
+        if (completion is not null)
         {
-            return;
+            lock (gate) window.EventCount++;
         }
-
-        lock (filterGate)
-        {
-            filterWindow.EventCount++;
-            MinifilterEvents.Add(filterWindow, value);
-        }
+        driverFilterCapture.AddFilter(EventTimestamp(data), generation,
+            completion is { } value ? new FilterCompletion(value.Routine, value.DurationMs, value.ProcessId, value.PostOperation) : null);
     }
 
     private void OnHardFault(MemoryHardFaultTraceData data)
     {
+        var generation = ioBins.Generation;
         var durationMs = data.ElapsedTimeMSec;
         var eventEnd = EventTimestamp(data);
         eventHistory.AddIo(data.ThreadID, eventEnd - (long)(durationMs * TimeSpan.TicksPerMillisecond), eventEnd, true);
@@ -727,6 +817,9 @@ public sealed class KernelTraceCollector : IDisposable
             Accumulate(window.HardFaults, data.ProcessID, durationMs, data.ByteCount);
             Keep(timed);
         }
+        try { ioBins.AddHardFault(eventEnd, generation, data.ProcessID, data.ByteCount, durationMs); }
+        catch (ArgumentOutOfRangeException) { ioBins.RejectInvalid(generation); }
+        if (eventEnd >= 0) ioBins.Observe(eventEnd, generation);
     }
 
     private void OnLaunch(DateTime time, int processId, int parentProcessId, string? name)

@@ -7,6 +7,18 @@ namespace ResponsivenessManager.Tests;
 public sealed class CpuUsageHistoryTests
 {
     [Fact]
+    public void RetainsOneMinuteAtQuarterSecondIntervals()
+    {
+        var id = new CpuLogicalProcessorId(0, 0);
+        var topology = Topology(Core(0, id));
+        var history = new CpuUsageHistory();
+        for (var milliseconds = 0; milliseconds <= 60_000; milliseconds += 250)
+            history.Add(topology, Sample(milliseconds, Reading("0,0", 40)));
+        Assert.Equal(241, history.Count);
+        Assert.Equal(0, history.Values(id, 60_000)[0].Timestamp);
+    }
+
+    [Fact]
     public void WholeCpuHistoryAveragesAllProcessorGroupsAndRetainsSplitAndRealZero()
     {
         var history = new CpuUsageHistory();

@@ -23,6 +23,17 @@ public sealed record WindowsGpuSample(WindowsGpuAdapter Adapter, double? LoadPer
     public string EngineSource { get; init; } = "Windows WDDM counters";
     public string MemorySource { get; init; } = "Windows WDDM counters";
     public string? TelemetryStatus { get; init; }
+
+    public GpuSensorReading? PreferSensor(string name, string kind, string unit, double? vendorValue)
+    {
+        static bool Valid(double? value) => value is >= 0 and var number && double.IsFinite(number);
+        var matches = Sensors.Where(sensor => sensor.Name == name && sensor.Kind == kind &&
+            sensor.Unit == unit && Valid(sensor.Value));
+        return matches.FirstOrDefault(sensor => sensor.Source == "Windows D3DKMT")
+            ?? (Valid(vendorValue) ? new GpuSensorReading(name, kind, vendorValue, unit) { Source = "NVML" } : null)
+            ?? matches.FirstOrDefault();
+    }
+
     public KeyValuePair<string, double?>? BusiestEngine => Engines
         .Where(engine => engine.Value is >= 0 && double.IsFinite(engine.Value.Value))
         .OrderByDescending(engine => engine.Value)

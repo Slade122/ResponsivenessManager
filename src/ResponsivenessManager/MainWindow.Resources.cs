@@ -58,7 +58,7 @@ public sealed partial class MainWindow
         if (!settings.TrySave(out var error)) Notify($"Could not save overview history: {error}");
     }
 
-    private void ApplyResources(MonitorSnapshot snapshot)
+    private void ApplyResources(MonitorSnapshot snapshot, bool render = true)
     {
         ObserveResourceProcesses(snapshot);
         storageHistory.Track(snapshot.MonotonicMilliseconds, snapshot.Time, snapshot.HardwareCounters);
@@ -66,7 +66,7 @@ public sealed partial class MainWindow
         driverUsageHistory.Track(snapshot);
         RecordCpuUsage(snapshot);
         RecordCpuApplication(snapshot);
-        SampleMemoryWhenCollectorIdle();
+        if (render) SampleMemoryWhenCollectorIdle();
         var s = snapshot.System;
         var hardwareErrors = snapshot.HardwareErrors;
         var kernelCoreInterrupt = snapshot.KernelMaxCoreInterruptPercent;
@@ -76,7 +76,7 @@ public sealed partial class MainWindow
         static Brush For(HeatScale scale, double? value) => HeatBrushes.For(scale, value);
         static string LimitText(double limit) => limit >= OverlayTelemetry.BoardUnlimitedPowerLimit ? "board" : limit.ToString("0");
 
-        UpdateGpuResources(snapshot, s, Value, Text, For);
+        UpdateGpuResources(snapshot, s, Value, Text, For, render);
 
         var cpuLoad = Value(s?.CpuLoadAvailable == true, s?.CpuLoadPercent ?? 0);
         var coreLoad = Value(s?.MaxCoreLoadAvailable == true, s?.MaxCoreLoadPercent ?? 0);
@@ -142,7 +142,7 @@ public sealed partial class MainWindow
         }
 
         cpuCard.Update(cpuMetrics, cpuLoad, 100, For(Heat.Load, cpuLoad), "CPU load",
-            sampleTime: snapshot.Time, sampleMilliseconds: snapshot.MonotonicMilliseconds);
+            sampleTime: snapshot.Time, sampleMilliseconds: snapshot.MonotonicMilliseconds, render: render);
 
         var dpc = kernelCoreInterrupt ?? Value(s?.MaxCoreDpcIsrAvailable == true, s?.MaxCoreDpcIsrPercent ?? 0);
         var wake = Value(s?.WakeLatencyAvailable == true, s?.WakeLatencyMs ?? 0);
@@ -150,7 +150,7 @@ public sealed partial class MainWindow
         var cpuWaitP99 = cpuWait?.P99Ms;
         var cpuWaitTip = cpuWait is null
             ? "Needs administrator kernel tracing without lost events."
-            : $"99% of wake-ups got a core within {cpuWait.P99Ms:0.00} ms (worst {cpuWait.LongestMs:0.0} ms, {cpuWait.WaitsOver4Ms} over 4 ms)." +
+            : $"Estimated p99 of observed ready-to-running waits: {cpuWait.P99Ms:0.00} ms (worst {cpuWait.LongestMs:0.0} ms, {cpuWait.WaitsOver4Ms} over 4 ms). One event-time second, delayed 2–3 seconds for ETW delivery. Later events can revise the estimate." +
               (cpuWait.WorstProcess is { } worst ? $" Most waiting: {worst} (p99 {cpuWait.WorstProcessP99Ms:0.0} ms)." : "");
         CardMetric[] wakeMetric = s?.WakeLatencyAvailable == true
             ? [new("WAKE LAG ms", Text(wake, "0.00"), For(Heat.Wake, wake), "Delay observed by the overlay timing probe.", wake, "ms")]
@@ -165,7 +165,7 @@ public sealed partial class MainWindow
             .. BoardMetrics(s),
             HardwareErrorMetric(hardwareErrors),
         ], dpc, 100, For(Heat.DpcCorePercent, dpc), "DPC/ISR on the busiest core",
-            sampleTime: snapshot.Time, sampleMilliseconds: snapshot.MonotonicMilliseconds);
+            sampleTime: snapshot.Time, sampleMilliseconds: snapshot.MonotonicMilliseconds, render: render);
 
         static CardMetric HardwareErrorMetric(HardwareErrorSummary? summary) => summary switch
         {
@@ -211,7 +211,7 @@ public sealed partial class MainWindow
             new("COMMIT", Text(commit, "0'%'"), For(Heat.Memory, commit), "Committed memory vs. RAM + page file", commit, "%", 100),
             new("PAGE-INS/s", Text(faults, "#,0"), null, "Windows Memory / Pages Input/sec: pages read from disk, including executable and mapped-file reads. Not the number of hard-fault events; alone it does not prove memory pressure.", faults, "/s"),
         ], memoryUsed, s?.MemoryTotalGB ?? 0, For(Heat.Memory, memoryPercent), "RAM used", unit: "GB",
-            sampleTime: snapshot.Time, sampleMilliseconds: snapshot.MonotonicMilliseconds);
+            sampleTime: snapshot.Time, sampleMilliseconds: snapshot.MonotonicMilliseconds, render: render);
 
         var receive = Value(s?.NetworkAvailable == true, s?.NetworkReceiveMbps ?? 0);
         var transmit = Value(s?.NetworkAvailable == true, s?.NetworkTransmitMbps ?? 0);
@@ -251,7 +251,7 @@ public sealed partial class MainWindow
             new("APP NET", flowState switch { "ACTIVE" => "Tracking", "IDLE" => "No traffic", "ADMIN" => "Blocked", "LOST" => "Dropping", _ => "Off" }, flowState == "ACTIVE" ? HeatBrushes.Neutral : HeatBrushes.Stale,  $"{networkHealth.Summary} {networkHealth.NextStep} {flowDetails}"),
         ], traffic is { } mbps ? ByteUnits.FromMegabits(mbps) : null, overviewNetworkDirectionCapacity * 2 ?? 0,
             HeatBrushes.Neutral, "Network receive + send", unit: "B/s",
-            sampleTime: snapshot.Time, sampleMilliseconds: snapshot.MonotonicMilliseconds);
+            sampleTime: snapshot.Time, sampleMilliseconds: snapshot.MonotonicMilliseconds, render: render);
 
         var read = Value(s?.DiskAvailable == true, s?.DiskReadMBps ?? 0);
         var write = Value(s?.DiskAvailable == true, s?.DiskWriteMBps ?? 0);
@@ -282,12 +282,12 @@ public sealed partial class MainWindow
             new("READ ms", Text(readLatency, "0.0"), For(Heat.DiskLatency, readLatency), "Average read latency of the busiest physical disk.", readLatency, "ms"),
             new("WRITE ms", Text(writeLatency, "0.0"), For(Heat.DiskLatency, writeLatency), "Average write latency of the busiest physical disk.", writeLatency, "ms"),
         ], diskActive, 100, For(Heat.Load, diskActive), "Busiest physical disk active time",
-            sampleTime: snapshot.Time, sampleMilliseconds: snapshot.MonotonicMilliseconds);
-        machineOverview.Update(snapshot, resourceInstruments, nativeHardware);
+            sampleTime: snapshot.Time, sampleMilliseconds: snapshot.MonotonicMilliseconds, render: render);
+        if (render) machineOverview.Update(snapshot, resourceInstruments, nativeHardware);
     }
 
     private void UpdateGpuResources(MonitorSnapshot snapshot, OverlayTelemetry? system,
-        Func<bool, double, double?> value, Func<double?, string, string?> text, Func<HeatScale, double?, Brush> brush)
+        Func<bool, double, double?> value, Func<double?, string, string?> text, Func<HeatScale, double?, Brush> brush, bool render)
     {
         if (snapshot.GpuAdapters.Count > 0)
         {
@@ -309,7 +309,7 @@ public sealed partial class MainWindow
                     gpuCards.Add(sample.Adapter.Id, card);
                 }
                 var sensors = HardwareModelBuilder.MatchGpuSample(sample.Adapter, snapshot.GpuStates, nvidiaCount);
-                UpdateWindowsGpuCard(card, sample, sensors, snapshot, text, brush);
+                UpdateWindowsGpuCard(card, sample, sensors, snapshot, text, brush, render);
             }
             return;
         }
@@ -340,7 +340,7 @@ public sealed partial class MainWindow
                 }
 
                 var sample = HardwareModelBuilder.MatchGpuSample(adapter, samples, nvidiaCount);
-                UpdateGpuCard(card, adapter, sample, snapshot, value, text, brush);
+                UpdateGpuCard(card, adapter, sample, snapshot, value, text, brush, render);
             }
 
             return;
@@ -367,11 +367,11 @@ public sealed partial class MainWindow
                     ? "Reported GPU fan speed. A zero reading alone does not establish why the fan is stopped."
                     : "GPU fan-speed telemetry is unavailable."),
         ], gpuLoad, 100, brush(Heat.Load, gpuLoad), "GPU load",
-            sampleTime: snapshot.Time, sampleMilliseconds: snapshot.MonotonicMilliseconds);
+            sampleTime: snapshot.Time, sampleMilliseconds: snapshot.MonotonicMilliseconds, render: render);
     }
 
     private static void UpdateWindowsGpuCard(ResourceInstrument card, WindowsGpuSample sample, NvmlGpuSample? sensors,
-        MonitorSnapshot snapshot, Func<double?, string, string?> text, Func<HeatScale, double?, Brush> brush)
+        MonitorSnapshot snapshot, Func<double?, string, string?> text, Func<HeatScale, double?, Brush> brush, bool render)
     {
         const double gibibyte = 1_073_741_824d;
         var adapter = sample.Adapter;
@@ -379,14 +379,11 @@ public sealed partial class MainWindow
         var load = sample.LoadPercent;
         var dedicated = sample.DedicatedUsedBytes / gibibyte;
         var shared = sample.SharedUsedBytes / gibibyte;
-        // NVML samples at 1 Hz; LHM sensors refresh every 2 s, so NVML wins for headline values when present.
-        var temperatureSensor = sensors?.TemperatureCelsius is not null ? null
-            : sample.Sensors.FirstOrDefault(sensor => sensor.Kind == "Temperature" && sensor.Name == "GPU Core")
-                ?? sample.Sensors.FirstOrDefault(sensor => sensor.Kind == "Temperature");
-        var temperature = sensors?.TemperatureCelsius ?? temperatureSensor?.Value;
-        var clockSensor = sensors?.GraphicsClockMHz is not null ? null
-            : sample.Sensors.FirstOrDefault(sensor => sensor.Kind == "Clock" && sensor.Name == "GPU Core");
-        var clockMHz = sensors?.GraphicsClockMHz ?? clockSensor?.Value;
+        var temperatureSensor = sample.PreferSensor("GPU Core", "Temperature", "C", sensors?.TemperatureCelsius)
+            ?? sample.Sensors.FirstOrDefault(sensor => sensor.Kind == "Temperature" && sensor.Value is >= 0 && double.IsFinite(sensor.Value.Value));
+        var temperature = temperatureSensor?.Value;
+        var clockSensor = sample.PreferSensor("GPU Core", "Clock", "MHz", sensors?.GraphicsClockMHz);
+        var clockMHz = clockSensor?.Value;
         var metrics = new List<CardMetric>
         {
             new("LOAD", text(load, "0'%'"), brush(Heat.Load, load),
@@ -398,27 +395,26 @@ public sealed partial class MainWindow
                 null, "System RAM used by this GPU. Shared capacity is a limit, not reserved VRAM.",
                 shared, "GB", adapter.SharedCapacityBytes > 0 ? adapter.SharedCapacityBytes / gibibyte : null),
             new("TEMP", text(temperature, "0'°'"), brush(Heat.GpuTemperature, temperature),
-                temperatureSensor is not null ? $"{temperatureSensor.Name}. {sample.SensorStatus}"
-                    : sensors is not null ? "NVML temperature for this adapter." : sample.SensorStatus,
+                temperatureSensor is not null ? $"{temperatureSensor.Name}. Source: {temperatureSensor.Source ?? "sensor provider"}."
+                    : sample.SensorStatus,
                 temperature, "C"),
             new("GHz", clockMHz is { } clock ? $"{clock / 1000:0.00}" : null, null,
-                clockSensor is not null ? $"{clockSensor.Name}. {sample.SensorStatus}"
-                    : sensors is not null ? "NVML graphics clock." : sample.SensorStatus,
+                clockSensor is not null ? $"{clockSensor.Name}. Source: {clockSensor.Source ?? "sensor provider"}."
+                    : sample.SensorStatus,
                 clockMHz / 1000, "GHz"),
         };
         var powerSensor = sensors?.PowerWatts is not null ? null
             : sample.Sensors.FirstOrDefault(sensor => sensor.Kind == "Power" && sensor.Name == "GPU Package")
                 ?? sample.Sensors.FirstOrDefault(sensor => sensor.Kind == "Power");
         var powerWatts = sensors?.PowerWatts ?? powerSensor?.Value;
-        var memoryClockSensor = sensors?.MemoryClockMHz is not null ? null
-            : sample.Sensors.FirstOrDefault(sensor => sensor.Kind == "Clock" && sensor.Name == "GPU Memory");
-        var memoryClock = sensors?.MemoryClockMHz ?? memoryClockSensor?.Value;
+        var memoryClockSensor = sample.PreferSensor("GPU Memory", "Clock", "MHz", sensors?.MemoryClockMHz);
+        var memoryClock = memoryClockSensor?.Value;
         metrics.Add(new("WATTS", text(powerWatts, "0.0"), null,
             powerSensor is not null ? $"{powerSensor.Name}. {sample.SensorStatus}"
                 : sensors is not null ? "NVML board power." : sample.SensorStatus, powerWatts, "W"));
         metrics.Add(new("MEM MHz", text(memoryClock, "0"), null,
-            memoryClockSensor is not null ? $"{memoryClockSensor.Name}. {sample.SensorStatus}"
-                : sensors is not null ? "NVML memory clock." : sample.SensorStatus, memoryClock, "MHz", GraphOnly: true));
+            memoryClockSensor is not null ? $"{memoryClockSensor.Name}. Source: {memoryClockSensor.Source ?? "sensor provider"}."
+                : sample.SensorStatus, memoryClock, "MHz", GraphOnly: true));
         if (sensors is not null)
         {
             metrics.Add(new("FAN %", text(sensors.FanPercent, "0"), null, "NVML fan duty, not RPM.", sensors.FanPercent, "%", 100, GraphOnly: true));
@@ -437,12 +433,12 @@ public sealed partial class MainWindow
                 sensor.Value, sensor.Unit, sensor.Unit == "%" ? 100 : null, GraphOnly: true));
         }
         card.Update(metrics, load, 100, brush(Heat.Load, load), $"{adapter.Name} busiest WDDM engine",
-            sampleTime: snapshot.Time, sampleMilliseconds: snapshot.MonotonicMilliseconds);
+            sampleTime: snapshot.Time, sampleMilliseconds: snapshot.MonotonicMilliseconds, render: render);
     }
 
     private static void UpdateGpuCard(ResourceInstrument card, HardwareDevice adapter, NvmlGpuSample? sample,
         MonitorSnapshot snapshot, Func<bool, double, double?> value, Func<double?, string, string?> text,
-        Func<HeatScale, double?, Brush> brush)
+        Func<HeatScale, double?, Brush> brush, bool render)
     {
         if (sample is null)
         {
@@ -453,7 +449,7 @@ public sealed partial class MainWindow
                 new("VRAM", adapter.DedicatedMemoryBytes is > 0 ? $"--/{ByteUnits.Size(adapter.DedicatedMemoryBytes.Value)}" : null, null,
                     "Dedicated memory capacity is static inventory; current usage is unavailable for this adapter."),
             ], null, 100, HeatBrushes.Stale, $"{adapter.Name} load",
-                sampleTime: snapshot.Time, sampleMilliseconds: snapshot.MonotonicMilliseconds);
+                sampleTime: snapshot.Time, sampleMilliseconds: snapshot.MonotonicMilliseconds, render: render);
             return;
         }
 
@@ -476,6 +472,6 @@ public sealed partial class MainWindow
                 "NVML reports fan duty percent; this is not fan RPM."),
         };
         card.Update(metrics, load, 100, brush(Heat.Load, load), $"{sample.Name} load",
-            sampleTime: snapshot.Time, sampleMilliseconds: snapshot.MonotonicMilliseconds);
+            sampleTime: snapshot.Time, sampleMilliseconds: snapshot.MonotonicMilliseconds, render: render);
     }
 }

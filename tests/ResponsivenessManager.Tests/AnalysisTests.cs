@@ -296,7 +296,7 @@ public class AnalysisTests
     {
         var verdict = VerdictEngine.Evaluate(new VerdictInput(Target(), Row(), null, 30, null, [], []));
         Assert.Equal(Severity.Good, verdict.Severity);
-        Assert.StartsWith("game.exe: no slowdown detected at 144 Presents/s", verdict.Headline);
+        Assert.StartsWith("game.exe: no qualifying response finding in available measurements at 144 Presents/s", verdict.Headline);
     }
 
     [Fact]
@@ -335,13 +335,88 @@ public class AnalysisTests
     }
 
     [Fact]
-    public void LongDriverInterruptIsReported()
+    public void LongDriverInterruptIsContextRatherThanAClaimOfSlowdown()
     {
         var drivers = new List<DriverRow> { new("storport.sys", "Storage port", 100, 0, 1, 1.5, 1.5) };
         var verdict = VerdictEngine.Evaluate(new VerdictInput(Target(), Row(), null, 30, null, drivers, []));
-        Assert.Equal(Severity.Notice, verdict.Severity);
-        Assert.Contains("storport.sys", verdict.Headline);
-        Assert.StartsWith("Update or roll back", verdict.Detail);
+        Assert.Equal(Severity.Good, verdict.Severity);
+        Assert.DoesNotContain("storport.sys", verdict.Headline);
+        var finding = Assert.Single(verdict.Findings, item => item.Title.Contains("storport.sys"));
+        Assert.Contains("Compare Interrupts", finding.Detail);
+        Assert.Contains("does not establish cause", finding.Detail);
+        Assert.Contains("Background observations", verdict.Detail);
+    }
+
+    [Fact]
+    public void NormalWaitDoesNotDominateButDeviationAndSevereWaitAreReported()
+    {
+        var target = Target();
+        var input = new VerdictInput(target, Row(), null, 30, null, [], [])
+        {
+            CpuWait = Wait(3),
+            SystemCpuWaitBaselineMs = 3,
+        };
+        var normal = VerdictEngine.Evaluate(input);
+        Assert.DoesNotContain(normal.Findings, finding => finding.Title.StartsWith("System CPU-ready wait"));
+
+        var elevated = VerdictEngine.Evaluate(input with { CpuWait = Wait(3.5) });
+        Assert.Contains("3.5 ms (usual 3.00 ms)", elevated.Headline);
+        Assert.Contains("preceding 60 s", elevated.Detail);
+
+        var severe = VerdictEngine.Evaluate(input with { CpuWait = Wait(5), SystemCpuWaitBaselineMs = 6 });
+        Assert.Contains("5.0 ms", severe.Headline);
+        Assert.Equal(Severity.Problem, severe.Severity);
+    }
+
+    [Fact]
+    public void BackgroundActivityDoesNotHideMissingResponseData()
+    {
+        var system = new OverlayTelemetry { MaxCoreDpcIsrAvailable = true, MaxCoreDpcIsrPercent = 30 };
+        var verdict = VerdictEngine.Evaluate(new(null, null, system, 30, null, [], []));
+        Assert.Contains("response data unavailable", verdict.Headline);
+        Assert.Contains(verdict.Findings, finding => finding.Title.Contains("DPC/ISR"));
+    }
+
+    [Fact]
+    public void UiDelayComparesWithBaselineWithoutHidingSeriousDelays()
+    {
+        var input = new VerdictInput(Target(), Row(ui: 100), null, 30, null, [], [])
+        {
+            UiResponseBaselineMs = 100,
+        };
+        Assert.DoesNotContain(VerdictEngine.Evaluate(input).Findings, finding => finding.Title.Contains("UI message probe"));
+        var deviation = VerdictEngine.Evaluate(input with { TargetRow = Row(ui: 120) });
+        Assert.Contains("120 ms (usual 100.00 ms)", deviation.Headline);
+        Assert.Contains("preceding 60 s", deviation.Detail);
+        var severe = VerdictEngine.Evaluate(input with { TargetRow = Row(ui: 190), UiResponseBaselineMs = 200 });
+        Assert.Equal(Severity.Problem, severe.Severity);
+        Assert.Contains("190 ms", severe.Headline);
+    }
+
+    [Fact]
+    public void LatencyUsesItsOwnBaselineAndDoesNotClaimEndToEndMeasurement()
+    {
+        var target = Target() with { LatencyMs = 50, LatencySource = "test source" };
+        var input = new VerdictInput(target, Row(), null, 30, null, [], []) { LatencyBaselineMs = 50 };
+        Assert.DoesNotContain(VerdictEngine.Evaluate(input).Findings, finding => finding.Title.Contains("reported latency"));
+        var deviation = VerdictEngine.Evaluate(input with { Target = target with { LatencyMs = 55 } });
+        Assert.Contains("55 ms reported latency (test source) (usual 50.00 ms)", deviation.Headline);
+        Assert.Contains("not a measured input-to-display delay", deviation.Detail);
+    }
+
+    [Fact]
+    public void HitchBaselineBelongsToTheWorstHitchEvenWhenAnotherCauseIsDominant()
+    {
+        var disk = new HitchCause(CauseKind.Disk, "disk activity", 2, true);
+        var paging = new HitchCause(CauseKind.Paging, "page activity", 2, true);
+        var hitches = new[]
+        {
+            new HitchEvent(DateTime.Now, 42, "game.exe", 40, 8, [disk]),
+            new HitchEvent(DateTime.Now, 42, "game.exe", 45, 9, [disk]),
+            new HitchEvent(DateTime.Now, 42, "game.exe", 100, 12, [paging]),
+        };
+        var verdict = VerdictEngine.Evaluate(new(Target(), Row(), null, 30, null, [], hitches));
+        Assert.Contains("Worst Present interval: 100 ms (10-second median at detection: 12.0 ms)", verdict.Detail);
     }
 
     private static CpuWaitSummary Wait(double p99, string worst = "victim.exe") => new(p99, p99 * 2, 1000, 50, 7, worst, 3);
@@ -350,8 +425,8 @@ public class AnalysisTests
     public void NoTargetReportsMachineCpuWaitInsteadOfMissingData()
     {
         var quiet = VerdictEngine.Evaluate(new VerdictInput(null, null, null, 20, null, [], []) { CpuWait = Wait(0.2) });
-        Assert.Equal(Severity.Good, quiet.Severity);
-        Assert.Contains("0.2 ms (p99)", quiet.Headline);
+        Assert.Equal(Severity.Notice, quiet.Severity);
+        Assert.Contains("p99 estimate: 0.2 ms", quiet.Headline);
         Assert.DoesNotContain("unavailable", quiet.Headline);
     }
 
@@ -360,9 +435,10 @@ public class AnalysisTests
     {
         var hog = new ProcessRow(9, "encoder.exe", 70, 100, null, false, 0, 0, null, null, 0, 0, false);
         var verdict = VerdictEngine.Evaluate(new VerdictInput(null, null, null, 97, hog, [], []) { CpuWait = Wait(12) });
-        var finding = Assert.Single(verdict.Findings, item => item.Title.Contains("for a CPU core (p99)"));
-        Assert.StartsWith("Pause or lower the priority of encoder.exe", finding.Detail);
-        Assert.Contains("Hit hardest: victim.exe", finding.Detail);
+        var finding = Assert.Single(verdict.Findings, item => item.Title.Contains("CPU-ready wait"));
+        Assert.StartsWith("Check encoder.exe in CPU details", finding.Detail);
+        Assert.Contains("does not establish cause", finding.Detail);
+        Assert.Contains("Highest ranked process p99: victim.exe", finding.Detail);
         Assert.DoesNotContain(verdict.Findings, item => item.Title.StartsWith("CPU 97% busy"));
     }
 
@@ -384,7 +460,7 @@ public class AnalysisTests
         var drivers = new List<DriverRow> { new("nvlddmkm.sys", "NVIDIA", 5000, 0, 30, 0.4, 0.4) };
         var row = Row() with { CpuWaitP99Ms = 6, CpuWaitLongestMs = 9 };
         var verdict = VerdictEngine.Evaluate(new VerdictInput(Target(), row, null, 97, null, drivers, []) { KernelMaxCoreInterruptPercent = 40 });
-        var finding = Assert.Single(verdict.Findings, item => item.Title == "game.exe waited up to 6.0 ms for a CPU core (p99)");
+        var finding = Assert.Single(verdict.Findings, item => item.Title == "game.exe's CPU-ready wait p99 estimate: 6.0 ms");
         Assert.StartsWith("Check Interrupts:", finding.Detail);
         Assert.Contains("nvlddmkm.sys", finding.Detail);
         Assert.Contains("contribution to that CPU is unknown", finding.Detail);
@@ -401,7 +477,7 @@ public class AnalysisTests
         var hitches = Enumerable.Repeat(hitch, 5).ToList();
         var verdict = VerdictEngine.Evaluate(new VerdictInput(Target(), Row(), system, 30, null, [], hitches));
         Assert.StartsWith("5 hitches in 10 s", verdict.Headline);
-        Assert.EndsWith("Also now: Memory commit at 99%.", verdict.Detail);
+        Assert.EndsWith("Also observed: Memory commit at 99%. This does not establish a cause.", verdict.Detail);
     }
 
     [Fact]

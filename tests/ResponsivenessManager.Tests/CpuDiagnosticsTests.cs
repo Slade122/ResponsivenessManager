@@ -102,6 +102,19 @@ public class CpuDiagnosticsTests
     }
 
     [Fact]
+    public void RapidCpuSamplesWaitForACompleteCounterInterval()
+    {
+        using var counters = new CpuPerformanceCounters();
+        counters.Sample();
+        var first = counters.Sample();
+        var second = counters.Sample();
+
+        Assert.True(second.MonotonicMilliseconds - first.MonotonicMilliseconds >= CpuPerformanceCounters.MinimumIntervalMilliseconds);
+        Assert.Contains(first.Processors, processor => processor.LoadPercent.HasValue);
+        Assert.Contains(second.Processors, processor => processor.LoadPercent.HasValue);
+    }
+
+    [Fact]
     public void CpuPowerPolicyReadsActivePowerSource()
     {
         var policy = SystemConfigurationReader.ReadCpuPowerPolicy();

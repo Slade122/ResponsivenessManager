@@ -90,6 +90,8 @@ public sealed class SystemTelemetryTests
         Assert.Equal(80, telemetry.MaxCoreLoadPercent);
         Assert.Equal(4000, telemetry.CpuClockMHz);
         Assert.Equal(2u, telemetry.CpuPerformanceLimitFlags);
+        Assert.True(telemetry.MaxCoreDpcIsrAvailable);
+        Assert.Equal(3, telemetry.MaxCoreDpcIsrPercent);
         Assert.True(telemetry.MemoryAvailable);
         Assert.Equal(24, telemetry.MemoryUsedGB);
         Assert.Equal(25, telemetry.CommitPercent);
@@ -102,6 +104,18 @@ public sealed class SystemTelemetryTests
         Assert.Equal(2, telemetry.DiskWriteMBps);
         Assert.False(telemetry.CpuCoreClocksAvailable); // Windows clocks are not APERF/MPERF.
         Assert.False(telemetry.HasFreshFrameTiming);
+    }
+
+    [Fact]
+    public void BusiestInterruptCoreIsUnavailableWhenAnyProcessorCounterIsMissing()
+    {
+        var cpu = new CpuPerformanceSnapshot(DateTime.Now,
+        [
+            new("0,0", 0, 3200, null, null, null) { DpcPercent = 1, InterruptPercent = 2 },
+            new("0,1", 0, 3200, null, null, null) { DpcPercent = null, InterruptPercent = 0 },
+        ], null);
+        var telemetry = SystemTelemetryCollector.Project(cpu, HardwareCounterSample.Empty, null);
+        Assert.False(telemetry.MaxCoreDpcIsrAvailable);
     }
 
     [Fact]

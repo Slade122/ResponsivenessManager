@@ -208,15 +208,14 @@ public sealed partial class MainWindow
 
     private double PlotWidth => Math.Max(1, graphCanvas.ActualWidth - GraphLeft - GraphRight);
 
-    private void ObserveGraphs(MonitorSnapshot snapshot)
+    private bool ObserveGraphs(MonitorSnapshot snapshot)
     {
         var gpuChanged = graphHistory.Add(snapshot);
         graphLatest = snapshot.MonotonicMilliseconds;
         graphOldest = Math.Max(0, graphLatest - MetricHistory.RetentionMilliseconds);
         var oldEnd = graphViewport.EndMilliseconds;
         graphViewport.Update(graphOldest, graphLatest);
-        if (!paused && !minimized && currentTab == GraphsTab && (gpuChanged || graphViewport.Following || oldEnd != graphViewport.EndMilliseconds))
-            RenderGraphs();
+        return gpuChanged || graphViewport.Following || oldEnd != graphViewport.EndMilliseconds;
     }
 
     private void GraphPointerMoved(object sender, PointerRoutedEventArgs e)

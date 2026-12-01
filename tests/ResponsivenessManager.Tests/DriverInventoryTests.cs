@@ -90,7 +90,7 @@ public sealed class DriverInventoryTests
         var snapshot = new MonitorSnapshot(DateTime.Now, null, null, 0, [],
             [new("driver.sys", "Driver", 20, 4, 10, 2, 1)], [], 0,
             new(default, 0, "", "", []), new(false, true, null, 0, 0, 0, 1), MonotonicMilliseconds: 1000)
-        { CoreInterruptPercent = [10, 30] };
+        { CoreInterruptPercent = [10, 30], KernelDriverWindowEndTicks = 1 };
         var history = new DriverUsageHistory();
         history.Track(snapshot);
         Assert.Equal(20, history.History.Points[0].Values["Cpu"]);
@@ -101,5 +101,7 @@ public sealed class DriverInventoryTests
         history.Track(snapshot with { MonotonicMilliseconds = 3000, Drivers = [], CoreInterruptPercent = [0, 0] });
         Assert.Equal(0, history.History.Points[2].Values["Cpu"]);
         Assert.Equal(0, history.History.Points[2].Values["Dpc"]);
+        history.Track(snapshot with { MonotonicMilliseconds = 4000, KernelDriverWindowEndTicks = null, Drivers = [], CoreInterruptPercent = null });
+        Assert.All(history.History.Points[3].Values.Values, value => Assert.Null(value));
     }
 }

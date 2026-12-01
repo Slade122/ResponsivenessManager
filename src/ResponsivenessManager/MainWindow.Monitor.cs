@@ -50,14 +50,14 @@ public sealed partial class MainWindow
     private readonly int[] monitorViews = new int[MonitorPages.Length];
     private readonly List<(DataTable Table, string Message)> monitorFilteredTables = [];
     private readonly HashSet<int> monitorSelection = [];
-    private readonly Dictionary<int, (long CreateTime, Queue<(long Milliseconds, double Cpu)> Samples)> cpuHistory = [];
+    private readonly Dictionary<int, (long CreateTime, Queue<(long Milliseconds, double Cpu, double Seconds)> Samples)> cpuHistory = [];
     private readonly Dictionary<int, string> monitorDescriptions = [];
     private readonly NetworkTableCollector networkTables = new();
     private SystemCountersCollector? systemCounters;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? monitorTimer;
     private Task? monitorTask;
     private int monitorPage;
-    private int monitorTicks;
+    private long nextServicesRead, nextNetworkRead, nextPoolsRead;
     private bool monitorDetailsDirty = true;
     private MonitorData monitorData = MonitorData.Empty;
 
@@ -578,7 +578,7 @@ public sealed partial class MainWindow
             if (monitorTimer is null)
             {
                 monitorTimer = DispatcherQueue.CreateTimer();
-                monitorTimer.Interval = TimeSpan.FromSeconds(1);
+                monitorTimer.Interval = TimeSpan.FromMilliseconds(settings.SampleIntervalMilliseconds);
                 monitorTimer.Tick += (_, _) => RefreshMonitorCollectors();
             }
 
@@ -629,11 +629,14 @@ public sealed partial class MainWindow
 
         if (monitorPage == GpuPage || monitorPage == DiskPage || Showing(NetworkPage, 0) || Showing(NetworkPage, 1)) return;
 
-        var tick = monitorTicks++;
+        var now = Environment.TickCount64;
         var page = monitorPage;
-        var wantServices = page == ServicesPage && (monitorDetailsDirty || tick % 5 == 0 || monitorData.Services.Count == 0);
-        var wantNetwork = page == NetworkPage && monitorViews[page] >= 2 && (monitorDetailsDirty || tick % 2 == 0);
-        var wantPools = Showing(MemoryPage, 1) && (monitorDetailsDirty || tick % 2 == 0);
+        var wantServices = page == ServicesPage && (monitorDetailsDirty || now >= nextServicesRead || monitorData.Services.Count == 0);
+        var wantNetwork = page == NetworkPage && monitorViews[page] >= 2 && (monitorDetailsDirty || now >= nextNetworkRead);
+        var wantPools = Showing(MemoryPage, 1) && (monitorDetailsDirty || now >= nextPoolsRead);
+        if (wantServices) nextServicesRead = now + 5000;
+        if (wantNetwork) nextNetworkRead = now + 2000;
+        if (wantPools) nextPoolsRead = now + 2000;
         var wantDrivers = page == DriversPage && (driverInventoryNextRead <= Environment.TickCount64);
         if (wantDrivers) driverInventoryNextRead = Environment.TickCount64 + 30_000;
         monitorDetailsDirty = false;
@@ -720,12 +723,12 @@ public sealed partial class MainWindow
             if (!cpuHistory.TryGetValue(row.ProcessId, out var history) || history.CreateTime != row.CreateTime)
             {
                 if (cpuHistory.ContainsKey(row.ProcessId)) invalidSelections.Add(row.ProcessId);
-                history = (row.CreateTime, new Queue<(long, double)>());
+                history = (row.CreateTime, new Queue<(long, double, double)>());
                 cpuHistory[row.ProcessId] = history;
                 monitorDescriptions.Remove(row.ProcessId);
             }
 
-            history.Samples.Enqueue((now, row.CpuPercent));
+            history.Samples.Enqueue((now, row.CpuPercent, snapshot.SampleSeconds));
             while (history.Samples.Count > 0 && now - history.Samples.Peek().Milliseconds > AverageCpuWindow.TotalMilliseconds)
             {
                 history.Samples.Dequeue();
@@ -742,8 +745,12 @@ public sealed partial class MainWindow
             SetMonitorSelection(monitorSelection.Except(invalidSelections));
     }
 
-    private double? AverageCpu(int processId) =>
-        cpuHistory.TryGetValue(processId, out var history) && history.Samples.Count > 0 ? history.Samples.Average(sample => sample.Cpu) : null;
+    private double? AverageCpu(int processId)
+    {
+        if (!cpuHistory.TryGetValue(processId, out var history)) return null;
+        var samples = history.Samples.Where(sample => double.IsFinite(sample.Seconds) && sample.Seconds > 0).ToArray();
+        return samples.Length > 0 ? samples.Sum(sample => sample.Cpu * sample.Seconds) / samples.Sum(sample => sample.Seconds) : null;
+    }
 
     private double? CpuOf(int processId) => lastSnapshot?.Processes.FirstOrDefault(row => row.ProcessId == processId)?.CpuPercent;
 

@@ -61,6 +61,29 @@ public class ReadyWaitTrackerTests
         Assert.Null(new ReadyWaitStats().PercentileMs(99));
     }
 
+    [Theory]
+    [InlineData(0.72, 0.75)]
+    [InlineData(0.91, 0.95)]
+    [InlineData(1.02, 1.05)]
+    public void PercentileDistinguishesCommonSubTwoMillisecondWaits(double wait, double expected)
+    {
+        var stats = new ReadyWaitStats();
+        for (var index = 0; index < 100; index++) stats.Add(wait);
+        stats.Add(3);
+
+        Assert.Equal(expected, stats.PercentileMs(99));
+    }
+
+    [Fact]
+    public void LongWaitThresholdIncludesItsExactBoundary()
+    {
+        var stats = new ReadyWaitStats();
+        stats.Add(3.999);
+        stats.Add(4);
+        stats.Add(5);
+        Assert.Equal(2, stats.CountAtLeast(4));
+    }
+
     [Fact]
     public void SummaryNamesWorstRealProcess()
     {
@@ -81,5 +104,82 @@ public class ReadyWaitTrackerTests
         Assert.Equal("game.exe", summary.WorstProcess);
         Assert.Equal(10, summary.WorstProcessP99Ms);
         Assert.Equal(2, summary.WaitsOver4Ms);
+    }
+
+    [Fact]
+    public void DelayedWaitsAreGroupedByEventTimeInsteadOfDeliveryOrder()
+    {
+        var capture = new ReadyWaitCapture(0);
+        capture.Add(42, 1900 * Ms, 8);
+        capture.Add(42, 1100 * Ms, 0.1);
+        capture.Add(7, 2100 * Ms, 30);
+        capture.Observe(2500 * Ms);
+
+        Assert.Null(capture.Snapshot(3999 * Ms));
+        var first = capture.Snapshot(4000 * Ms)!;
+        Assert.Equal(2000 * Ms, first.EndTicks);
+        Assert.Equal(2, first.Machine.Count);
+        Assert.Equal(8, first.Machine.LongestMs);
+        Assert.Equal(2, first.Processes[42].Count);
+        Assert.False(first.Processes.ContainsKey(7));
+
+        capture.Add(42, 1500 * Ms, 4);
+        Assert.Equal(2, first.Machine.Count); // A published snapshot cannot be mutated by late events.
+        Assert.Equal(3, capture.Snapshot(4250 * Ms)!.Machine.Count);
+
+        capture.Observe(3000 * Ms);
+        var second = capture.Snapshot(5000 * Ms)!;
+        Assert.Equal(3000 * Ms, second.EndTicks);
+        Assert.Equal(1, second.Machine.Count);
+        Assert.Equal(30, second.Processes[7].LongestMs);
+    }
+
+    [Fact]
+    public void WaitWindowRequiresDeliveryAndFullCoverageAfterReset()
+    {
+        var capture = new ReadyWaitCapture(0);
+        capture.Add(42, 1500 * Ms, 1);
+        capture.Observe(1999 * Ms);
+        Assert.Null(capture.Snapshot(4000 * Ms));
+        capture.Observe(2000 * Ms);
+        Assert.NotNull(capture.Snapshot(4000 * Ms));
+
+        var oldGeneration = capture.Generation;
+        capture.Reset(4100 * Ms);
+        capture.Add(42, 4200 * Ms, 2);
+        capture.Add(42, 5200 * Ms, 50, oldGeneration);
+        capture.Add(42, 5100 * Ms, 3);
+        capture.Observe(6000 * Ms);
+        Assert.Null(capture.Snapshot(7000 * Ms));
+        var recovered = capture.Snapshot(8000 * Ms)!;
+        Assert.Equal(1, recovered.Machine.Count);
+        Assert.Equal(3, recovered.Machine.LongestMs);
+    }
+
+    [Fact]
+    public void LastCompletedWaitWindowSurvivesDelayedWatermarkButExpires()
+    {
+        var capture = new ReadyWaitCapture(0);
+        capture.Add(42, 1500 * Ms, 1);
+        capture.Observe(2000 * Ms);
+        Assert.NotNull(capture.Snapshot(4000 * Ms));
+        Assert.NotNull(capture.Snapshot(5000 * Ms));
+        Assert.NotNull(capture.Snapshot(7000 * Ms));
+        Assert.Null(capture.Snapshot(7001 * Ms));
+        capture.Observe(3000 * Ms);
+        Assert.Null(capture.Snapshot(5000 * Ms)); // The newly completed second has no waits.
+    }
+
+    [Fact]
+    public void ResetRejectsProgressFromOldGeneration()
+    {
+        var capture = new ReadyWaitCapture(0);
+        var previous = capture.Generation;
+        capture.Reset(1000 * Ms);
+        capture.Add(42, 1500 * Ms, 1);
+        capture.Observe(3000 * Ms, previous);
+        Assert.Null(capture.Snapshot(4000 * Ms));
+        capture.Observe(2000 * Ms, capture.Generation);
+        Assert.NotNull(capture.Snapshot(4000 * Ms));
     }
 }

@@ -4,7 +4,8 @@ namespace ResponsivenessManager.Core.Collectors;
 public sealed class ReadyWaitStats
 {
     /// <summary>Upper bounds in ms of <see cref="Buckets"/>; the last bucket is open-ended.</summary>
-    public static readonly double[] BucketLimitsMs = [0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16];
+    public static readonly double[] BucketLimitsMs = Enumerable.Range(1, 40)
+        .Select(index => index / 20.0).Concat([4d, 8d, 16d]).ToArray();
     public long Count { get; set; }
     public double TotalMs { get; set; }
     public double LongestMs { get; set; }
@@ -15,9 +16,16 @@ public sealed class ReadyWaitStats
         Count++;
         TotalMs += waitMs;
         if (waitMs > LongestMs) LongestMs = waitMs;
-        var bucket = 0;
-        while (bucket < BucketLimitsMs.Length && waitMs >= BucketLimitsMs[bucket]) bucket++;
+        var bucket = Array.BinarySearch(BucketLimitsMs, waitMs);
+        bucket = bucket >= 0 ? bucket + 1 : ~bucket;
         Buckets[bucket]++;
+    }
+
+    internal ReadyWaitStats Copy()
+    {
+        var copy = new ReadyWaitStats { Count = Count, TotalMs = TotalMs, LongestMs = LongestMs };
+        Array.Copy(Buckets, copy.Buckets, Buckets.Length);
+        return copy;
     }
 
     public long CountAtLeast(double milliseconds)
@@ -84,6 +92,71 @@ public sealed class ReadyWaitTracker
     }
 
     public void Forget(int threadId) => readySince.Remove(threadId);
+
+    internal void Clear() => readySince.Clear();
+}
+
+internal sealed record ReadyWaitFrame(ReadyWaitStats Machine, Dictionary<int, ReadyWaitStats> Processes, long EndTicks = 0);
+
+/// <summary>Ready waits grouped by switch-in event time, not ETW delivery time.</summary>
+internal sealed class ReadyWaitCapture(long started)
+{
+    private const long Second = TimeSpan.TicksPerSecond;
+    private readonly object gate = new();
+    private readonly SortedDictionary<long, ReadyWaitFrame> bins = [];
+    private long since = started;
+    private long watermark;
+    private long generation;
+
+    public long Generation => Interlocked.Read(ref generation);
+
+    // Called by the single ETW consumer after handling the switch.
+    public void Observe(long time, long? expectedGeneration = null)
+    {
+        lock (gate)
+        {
+            if (expectedGeneration is { } expected && expected != generation) return;
+            watermark = Math.Max(watermark, time);
+        }
+    }
+
+    public void Add(int processId, long time, double waitMs, long? expectedGeneration = null)
+    {
+        lock (gate)
+        {
+            if (time < since || (expectedGeneration is { } expected && expected != generation)) return;
+            var second = time / Second;
+            if (!bins.TryGetValue(second, out var frame))
+                bins[second] = frame = new(new ReadyWaitStats(), new Dictionary<int, ReadyWaitStats>());
+            if (!frame.Processes.TryGetValue(processId, out var stats))
+                frame.Processes[processId] = stats = new ReadyWaitStats();
+            stats.Add(waitMs);
+            frame.Machine.Add(waitMs);
+            while (bins.Count > 10) bins.Remove(bins.First().Key);
+        }
+    }
+
+    public ReadyWaitFrame? Snapshot(long now)
+    {
+        lock (gate)
+        {
+            var end = Math.Min((now - 2 * Second) / Second * Second, watermark / Second * Second);
+            if (end - Second < since || now - end > 5 * Second ||
+                !bins.TryGetValue(end / Second - 1, out var frame)) return null;
+            return new(frame.Machine.Copy(), frame.Processes.ToDictionary(pair => pair.Key, pair => pair.Value.Copy()), end);
+        }
+    }
+
+    public void Reset(long now)
+    {
+        lock (gate)
+        {
+            bins.Clear();
+            since = now;
+            watermark = 0;
+            Interlocked.Increment(ref generation);
+        }
+    }
 }
 
 /// <summary>Machine-wide ready-to-running waits over one sample window.</summary>

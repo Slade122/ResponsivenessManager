@@ -21,7 +21,7 @@ public enum CauseKind
 
 /// <summary>
 /// Exact marks event-timed overlap, not a proven causal dependency. Context observations come from the
-/// one-second sample containing the frame and are weaker evidence.
+/// sample interval containing the frame and are weaker evidence.
 /// </summary>
 public sealed record HitchCause(CauseKind Kind, string Text, double Ms, bool Exact);
 
@@ -35,7 +35,7 @@ public sealed record HitchEvent(DateTime Time, int ProcessId, string ProcessName
     public int TotalKernelOverlaps { get; init; }
 }
 
-/// <summary>Per-second state the correlator can use for the second a hitch happened in.</summary>
+/// <summary>Sampled state the correlator can use for the interval a hitch happened in.</summary>
 public sealed record SecondContext(long Ticks, double TargetBusiestThreadPercent, double MachineCpuPercent, string? TopOtherName, double TopOtherCpuPercent, double? WakeLatencyMs, bool GpuBound = false)
 {
     public int? GpuAdapterIndex { get; init; }
@@ -177,7 +177,7 @@ public static class HitchCorrelator
         {
             if (context.GpuLimiters is { Count: > 0 } limiters)
             {
-                causes.Add(new HitchCause(CauseKind.GpuLimited, $"GPU clocks held back by {string.Join("/", limiters)} in this second", 0, false));
+                causes.Add(new HitchCause(CauseKind.GpuLimited, $"GPU clocks held back by {string.Join("/", limiters)} in this sample interval", 0, false));
             }
 
             if (context.TargetBusiestThreadPercent >= SaturatedThreadPercent && !context.GpuBound)

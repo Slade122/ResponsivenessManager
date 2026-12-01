@@ -6,7 +6,7 @@ public sealed class DriverUsageHistory
 
     public void Track(MonitorSnapshot snapshot)
     {
-        var valid = snapshot.Status.KernelSampleComplete;
+        var valid = snapshot.Status.KernelSampleComplete && snapshot.KernelDriverWindowEndTicks is not null;
         var cores = snapshot.CoreInterruptPercent;
         History.Add(snapshot.MonotonicMilliseconds, snapshot.Time, new Dictionary<string, double?>
         {

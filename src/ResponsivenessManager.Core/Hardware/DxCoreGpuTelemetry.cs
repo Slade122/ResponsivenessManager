@@ -77,10 +77,68 @@ internal sealed unsafe partial class DxCoreGpuTelemetry : IDisposable
         factory = 0;
     }
 
-    private sealed class Device(nint adapter) : IDisposable
+    // Kept independent of native calls so counter gaps and query failures can be
+    // exercised with deterministic engine timings.
+    internal sealed class EngineRecovery
     {
         private readonly Dictionary<(uint Physical, uint Engine), (ulong Running, long Time)> previous = [];
         private readonly Dictionary<(uint Physical, uint Engine), string> counterKeys = [];
+
+        internal Dictionary<string, double?>? Sample(IReadOnlyDictionary<string, double?> counters,
+            Func<List<string>, IReadOnlyList<(EngineIndex Index, string Key)>?> getEngines,
+            Func<EngineIndex, (int Status, ulong Running, long Time)> query, List<string> errors)
+        {
+            Dictionary<string, double?>? values = null;
+            var hasKnownNode = false;
+            foreach (var key in counters.Keys)
+            {
+                if (WindowsGpuSensors.ParseNode(key) is not { } node) continue;
+                counterKeys[node] = key;
+                hasKnownNode = true;
+            }
+            var needsRecovery = counters.Count == 0 || counterKeys.Values.Any(key => !counters.ContainsKey(key)) ||
+                counters.Values.Any(value => value is null);
+            if ((needsRecovery || hasKnownNode || previous.Count > 0) && getEngines(errors) is { Count: > 0 } engines)
+            {
+                foreach (var (index, nativeKey) in engines)
+                {
+                    var identity = (index.Physical, index.Engine);
+                    var key = counterKeys.GetValueOrDefault(identity, nativeKey);
+                    var hasCounter = counters.TryGetValue(key, out var counter);
+                    var counterValid = counter.HasValue;
+                    // Track every reported engine while its counter is healthy, so its
+                    // first missing interval can use a fresh DXCore baseline.
+                    if (!hasCounter && !previous.ContainsKey(identity) && !needsRecovery) continue;
+                    var (status, running, time) = query(index);
+                    double? percent = null;
+                    if (status >= 0)
+                    {
+                        if (previous.TryGetValue(identity, out var before))
+                        {
+                            percent = EnginePercent(before.Running, running,
+                                (time - before.Time) * (1_000_000.0 / Stopwatch.Frequency));
+                            if (percent is null) errors.Add("Inconsistent DXCore engine interval withheld.");
+                        }
+                        previous[identity] = (running, time);
+                    }
+                    else
+                    {
+                        previous.Remove(identity);
+                        errors.Add($"DXCore engine query unavailable (0x{status:X8}).");
+                    }
+                    if (!counterValid && (percent.HasValue || !hasCounter))
+                        (values ??= new(counters))[key] = percent;
+                }
+            }
+            else if (needsRecovery)
+                errors.Add("DXCore engine timing unavailable; using Windows counters.");
+            return values;
+        }
+    }
+
+    private sealed class Device(nint adapter) : IDisposable
+    {
+        private readonly EngineRecovery recovery = new();
         private IReadOnlyList<(EngineIndex Index, string Key)>? inventory;
         private string? previousStatus;
 
@@ -141,53 +199,9 @@ internal sealed unsafe partial class DxCoreGpuTelemetry : IDisposable
         internal WindowsGpuSample Sample(WindowsGpuSample fallback)
         {
             var errors = new List<string>();
-            // Prime the primary 3D node proactively. Other nodes start tracking only after a counter gap.
-            Dictionary<string, double?>? values = null;
-            (uint Physical, uint Ordinal)? primary3d = null;
-            foreach (var key in fallback.Engines.Keys)
-            {
-                if (WindowsGpuSensors.ParseNode(key) is not { } node) continue;
-                counterKeys[node] = key;
-                if (primary3d is null && WindowsGpuSample.EngineLabel(key).StartsWith("3D", StringComparison.OrdinalIgnoreCase))
-                    primary3d = node;
-            }
             var hasCounters = fallback.Engines.Count > 0;
-            var needsRecovery = !hasCounters || counterKeys.Values.Any(key => !fallback.Engines.ContainsKey(key)) ||
-                fallback.Engines.Values.Any(value => value is null);
-            if ((needsRecovery || primary3d.HasValue || previous.Count > 0) && Supports(4, 8) && Engines(errors) is { Count: > 0 } engines)
-            {
-                foreach (var (index, nativeKey) in engines)
-                {
-                    var identity = (index.Physical, index.Engine);
-                    var key = counterKeys.GetValueOrDefault(identity, nativeKey);
-                    var hasCounter = fallback.Engines.TryGetValue(key, out var counter);
-                    var counterValid = counter.HasValue;
-                    if (identity != primary3d && !previous.ContainsKey(identity) && (!needsRecovery || counterValid)) continue;
-                    var started = Stopwatch.GetTimestamp();
-                    var status = Query<EngineInput, EngineOutput>(4, new() { Index = index }, out var result);
-                    var time = started + (Stopwatch.GetTimestamp() - started) / 2;
-                    double? percent = null;
-                    if (status >= 0)
-                    {
-                        if (previous.TryGetValue(identity, out var before))
-                        {
-                            percent = EnginePercent(before.Running, result.Running,
-                                (time - before.Time) * (1_000_000.0 / Stopwatch.Frequency));
-                            if (percent is null) errors.Add("Inconsistent DXCore engine interval withheld.");
-                        }
-                        previous[identity] = (result.Running, time);
-                    }
-                    else
-                    {
-                        previous.Remove(identity);
-                        errors.Add($"DXCore engine query unavailable (0x{status:X8}).");
-                    }
-                    if (!counterValid && (percent.HasValue || !hasCounter))
-                        (values ??= new(fallback.Engines))[key] = percent;
-                }
-            }
-            else if (needsRecovery)
-                errors.Add("DXCore engine timing unavailable; using Windows counters.");
+            var values = recovery.Sample(fallback.Engines,
+                errors => Supports(4, 8) ? Engines(errors) : null, ReadEngine, errors);
             var dedicated = ReadMemory(0, fallback.DedicatedUsedBytes, errors, out var nativeDedicated);
             var shared = ReadMemory(1, fallback.SharedUsedBytes, errors, out var nativeShared);
             var description = fallback.Adapter;
@@ -212,6 +226,14 @@ internal sealed unsafe partial class DxCoreGpuTelemetry : IDisposable
                 MemorySource = nativeDedicated && nativeShared ? "Windows DXCore" : nativeDedicated || nativeShared ? "Windows DXCore / WDDM counters" : fallback.MemorySource,
                 TelemetryStatus = detail,
             };
+        }
+
+        private (int Status, ulong Running, long Time) ReadEngine(EngineIndex index)
+        {
+            var started = Stopwatch.GetTimestamp();
+            var status = Query<EngineInput, EngineOutput>(4, new() { Index = index }, out var result);
+            var time = started + (Stopwatch.GetTimestamp() - started) / 2;
+            return (status, result.Running, time);
         }
 
         private long? ReadMemory(uint type, long? fallback, List<string> errors, out bool native)
@@ -241,7 +263,7 @@ internal sealed unsafe partial class DxCoreGpuTelemetry : IDisposable
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct EngineIndex { public uint Physical, Engine; }
+    internal struct EngineIndex { public uint Physical, Engine; }
     [StructLayout(LayoutKind.Sequential)]
     private struct EngineNameInput { public EngineIndex Index; public uint Length; public char* Name; }
     [StructLayout(LayoutKind.Sequential)]

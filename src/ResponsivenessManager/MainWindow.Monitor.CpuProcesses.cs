@@ -145,7 +145,7 @@ public sealed partial class MainWindow
             (cpuApplicationHistory.Latest is null ? " / warming up" :
             cpuApplicationHistory.Latest.Status is { } status ? $" / {status}" : "");
         ToolTipService.SetToolTip(cpuApplicationLabel,
-            $"{cpuApplicationHistory.Latest?.ProcessCount ?? 0} processes. Scheduled CPU time includes interrupt preemption and is delayed 2-3 seconds.");
+            $"{cpuApplicationHistory.Latest?.ProcessCount ?? 0} processes. Scheduled CPU time includes interrupt preemption and is delayed 2-3 seconds. Scaling to the selected CPU measurement is an estimate based on overlapping counter intervals.");
         cpuMap.RefreshApplication();
     }
 

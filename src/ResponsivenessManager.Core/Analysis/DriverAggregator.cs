@@ -23,6 +23,14 @@ public sealed class DriverAggregator(int windowSeconds = 10)
     public IReadOnlyList<Recording.InterruptDriverEvidence> LastSecond { get; private set; } = [];
     public IReadOnlyList<Recording.InterruptDriverEvidence> DefenderLastSecond { get; private set; } = [];
 
+    /// <summary>Discards discontinuous rolling evidence, preserving explicitly lifetime totals.</summary>
+    public void ClearRolling()
+    {
+        windows.Clear();
+        LastSecond = [];
+        DefenderLastSecond = [];
+    }
+
     public IReadOnlyList<DriverRow> Add(IReadOnlyDictionary<ulong, RoutineStats> routines, Func<ulong, DriverInfo> resolve,
         double elapsedSeconds = 1)
     {

@@ -162,8 +162,9 @@ public sealed class SystemTelemetryPublisherTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         await using var client = new NamedPipeClientStream(".", name, PipeDirection.In, PipeOptions.Asynchronous);
         await client.ConnectAsync(timeout.Token);
+        while (!publisher.Connected) await Task.Delay(25, timeout.Token);
         publisher.Publish(Snapshot(new() { CpuSensorStatus = new string('x', 100000) }));
-        await Task.Delay(1500, timeout.Token);
+        while (publisher.Connected) await Task.Delay(25, timeout.Token);
         Assert.False(publisher.Connected);
         publisher.Publish(Snapshot(new() { SnapshotUptimeMs = 456 }));
         await using var next = new NamedPipeClientStream(".", name, PipeDirection.In, PipeOptions.Asynchronous);

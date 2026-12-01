@@ -178,7 +178,8 @@ public sealed class ProcessItem : Observable
         CpuWaitText = row.CpuWaitP99Ms is not { } wait ? "--" : wait > 0 ? (wait < 1 ? $"{wait:0.00} ms" : $"{wait:0.0} ms") : "";
         CpuWaitBrush = row.CpuWaitP99Ms is { } waitValue ? HeatBrushes.For(Heat.ProcessCpuWait, waitValue) : HeatBrushes.Stale;
         CpuWaitDetail = row.CpuWaitLongestMs is { } longest && row.CpuWaitP99Ms is not null
-            ? $"Longest wait {longest:0.00} ms." : "Needs administrator kernel tracing without lost events.";
+            ? $"Longest wait {longest:0.00} ms. One event-time second, delayed 2–3 seconds for ETW delivery."
+            : "Needs observed waits and administrator kernel tracing without lost events.";
         InputText = row.Hung ? "HUNG" : row.UiResponseMs is { } ui ? $"{ui:0.0} ms" : "";
         InputBrush = row.Hung ? HeatBrushes.ForLevel(1) : HeatBrushes.For(Heat.UiResponse, row.UiResponseMs);
         FramesText = row.PresentsPerSecond > 0 ? $"{row.PresentsPerSecond:0}" : "";

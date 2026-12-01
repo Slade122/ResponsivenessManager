@@ -120,12 +120,44 @@ public sealed class CpuProcessUsageTests
         var unknown = MonitorEngine.ToUtility(frame, null);
         Assert.All(unknown.Processors.Values, value => Assert.Null(value));
         Assert.Null(unknown.Total);
+        Assert.Contains("waiting for matching CPU counter intervals", unknown.Status);
         var scaled = MonitorEngine.ToUtility(frame, (1.5, new() { [core] = (2.0, 70.0) }));
         Assert.Equal(70, scaled.Processors[core]);
         Assert.Null(scaled.Processors[other]);
         // A processor without a utility factor must not pass busy time through as utility.
         Assert.Null(MonitorEngine.ToUtility(frame, (1.5, new() { [core] = (null, 70.0) })).Processors[core]);
         Assert.Equal(30, scaled.Total);
+    }
+
+    [Fact]
+    public void OverlayScaleUsesTheCompleteOverlappingSecond()
+    {
+        var core = new CpuLogicalProcessorId(0, 0);
+        MonitorEngine.UtilityScaleSample[] samples =
+        [
+            new(0, 500, 1, new() { [core] = (1, 20) }),
+            new(500, 1000, 2, new() { [core] = (2, 60) }),
+            new(1000, 2000, 3, new() { [core] = (3, 80) }),
+        ];
+        var scales = MonitorEngine.UtilityScalesForWindow(samples, 1250)!.Value;
+        Assert.Equal(2, scales.Machine);
+        Assert.Equal((2.0, 55.0), scales.Processors[core]);
+        Assert.Null(MonitorEngine.UtilityScalesForWindow(samples.Skip(1), 1250));
+    }
+
+    [Fact]
+    public void OverlayWithholdsProcessorScaleWhenAnyPartOfTheWindowIsMissing()
+    {
+        var core = new CpuLogicalProcessorId(0, 0);
+        MonitorEngine.UtilityScaleSample[] samples =
+        [
+            new(0, 500, 1, new() { [core] = (1, 20) }),
+            new(500, 2000, 2, new() { [core] = (null, 60) }),
+        ];
+        var scales = MonitorEngine.UtilityScalesForWindow(samples, 1000)!.Value;
+        Assert.Equal(1.5, scales.Machine);
+        Assert.Null(scales.Processors[core].Scale);
+        Assert.Equal(40, scales.Processors[core].Load);
     }
 
     [Fact]

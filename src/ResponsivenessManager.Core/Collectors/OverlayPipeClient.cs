@@ -73,7 +73,10 @@ public sealed record OverlayTelemetry
     public bool NetworkFlowAvailable { get; init; }
     public string? NetworkFlowStatus { get; init; }
     public double? NetworkFlowWindowSeconds { get; init; }
+    /// <summary>Legacy cumulative total; native values combine kernel and Present losses, not network-specific losses.</summary>
     public ulong NetworkFlowLostEvents { get; init; }
+    /// <summary>Native counter-poll loss status. Absent in older native recordings and legacy overlay payloads.</summary>
+    public CombinedTraceLossWindow? NetworkFlowTraceLoss { get; init; }
     public double Fps { get; init; }
     public bool FpsAvailable { get; init; }
     public double OnePercentLowFps { get; init; }

@@ -14,6 +14,11 @@ public sealed record VerdictInput(
     public HardwareErrorSummary? HardwareErrors { get; init; }
     public SystemEventSummary? SystemEvents { get; init; }
     public double? KernelMaxCoreInterruptPercent { get; init; }
+    public double? InterruptWindowSeconds { get; init; }
+    public double? UiResponseBaselineMs { get; init; }
+    public double? TargetCpuWaitBaselineMs { get; init; }
+    public double? SystemCpuWaitBaselineMs { get; init; }
+    public double? LatencyBaselineMs { get; init; }
     public IReadOnlyList<Hardware.NvmlGpuSample> GpuStates { get; init; } = [];
     public IReadOnlyList<Hardware.WindowsGpuSample> GpuAdapters { get; init; } = [];
     /// <summary>Machine-wide ready→running waits from the kernel trace; null when the sample was incomplete.</summary>
@@ -26,17 +31,25 @@ public static class VerdictEngine
     public static Verdict Evaluate(VerdictInput input)
     {
         var findings = new List<Finding>();
+        var urgentEvents = new List<Finding>();
         var name = input.Target?.Name ?? "The foreground app";
         var system = input.System;
         var row = input.TargetRow;
+        var frames = input.Target?.Frames is { Continuous: true, Fps: > 0, OnePercentLowFps: >= 0 } candidate &&
+            double.IsFinite(candidate.Fps) && double.IsFinite(candidate.OnePercentLowFps) ? candidate : null;
+        var hasUiResponse = row?.UiResponseMs is >= 0 and var responseMs && double.IsFinite(responseMs);
+        var hasLatency = input.Target?.LatencyMs is >= 0 and var latencyMs && double.IsFinite(latencyMs);
+        var machineWait = input.CpuWait is { P99Ms: >= 0, Waits: > 0 } measuredWait && double.IsFinite(measuredWait.P99Ms)
+            ? measuredWait : null;
 
         if (row is { Hung: true })
         {
-            findings.Add(new Finding(Severity.Problem, 1, $"{name} is not responding", "Give it a few seconds, then end the task if clicks still do nothing. The window missed the response check."));
+            findings.Add(new Finding(Severity.Problem, 1, $"{name} is not responding", "The window missed the response check. Preserve unsaved work and inspect its UI-thread wait while it is unresponsive."));
         }
-        else if (row?.UiResponseMs is { } uiMs)
+        else if (hasUiResponse && row?.UiResponseMs is { } uiMs)
         {
-            Add(findings, Heat.UiResponse, uiMs, $"{name}'s UI message probe took {uiMs:0} ms", "Open its process details to see what the UI thread is busy with. Window message round trip only. Not keyboard, mouse or rendering latency.");
+            Add(findings, Heat.UiResponse, uiMs, $"{name}'s UI message probe took {uiMs:0} ms{Compared(input.UiResponseBaselineMs)}", "Open its process details to see what the UI thread is busy with. Window message round trip only. Not keyboard, mouse or rendering latency." +
+                Baseline(input.UiResponseBaselineMs, "UI probes"), baseline: input.UiResponseBaselineMs);
         }
 
         if (input.RecentHitches.Count > 0)
@@ -45,15 +58,15 @@ public static class VerdictEngine
                 .GroupBy(hitch => hitch.Primary.Kind)
                 .OrderByDescending(group => group.Count())
                 .First();
-            var example = dominant.OrderByDescending(hitch => hitch.FrameMs).First();
-            var worstFrame = input.RecentHitches.Max(hitch => hitch.FrameMs);
+            var example = input.RecentHitches.MaxBy(hitch => hitch.FrameMs)!;
+            var worstFrame = example.FrameMs;
             var count = input.RecentHitches.Count;
             var level = Math.Max(Heat.Hitches.Level(count), Heat.HitchFrameMs.Level(worstFrame));
             if (Heat.SeverityOf(level) >= Severity.Notice)
             {
                 findings.Add(new Finding(Heat.SeverityOf(level), level,
                     $"{count} hitch{(count == 1 ? "" : "es")} in 10 s, associated with {HitchCorrelator.Describe(dominant.Key)}",
-                    $"Worst: {worstFrame:0} ms frame (normal {example.TypicalMs:0.0} ms). {example.Primary.Text}."));
+                    $"Worst Present interval: {worstFrame:0} ms (10-second median at detection: {example.TypicalMs:0.0} ms). {example.Primary.Text}. Association does not establish cause."));
             }
         }
 
@@ -69,24 +82,33 @@ public static class VerdictEngine
                 "Frame caps, waiting or spinning can keep a thread busy."));
         }
 
-        var coreInterrupt = input.KernelMaxCoreInterruptPercent ??
+        var coreInterruptValue = input.KernelMaxCoreInterruptPercent ??
             (system is { MaxCoreDpcIsrAvailable: true } ? system.MaxCoreDpcIsrPercent : (double?)null);
+        var coreInterrupt = coreInterruptValue is >= 0 and var interruptValue && double.IsFinite(interruptValue)
+            ? coreInterruptValue : null;
         var waitCause = CpuWaitCause(input, coreInterrupt);
         var findingsBeforeWait = findings.Count;
-        if (row?.CpuWaitP99Ms is { } targetWait)
+        if (row?.CpuWaitP99Ms is >= 0 and var targetWait && double.IsFinite(targetWait))
         {
-            var longest = row.CpuWaitLongestMs is { } longestMs ? $" Longest wait {longestMs:0.0} ms." : "";
-            Add(findings, Heat.ProcessCpuWait, targetWait, $"{name} waited up to {targetWait:0.0} ms for a CPU core (p99)", waitCause.Action + longest);
+            var longest = row.CpuWaitLongestMs is >= 0 and var longestMs && double.IsFinite(longestMs)
+                ? $" Longest wait {longestMs:0.0} ms." : "";
+            Add(findings, Heat.ProcessCpuWait, targetWait, $"{name}'s CPU-ready wait p99 estimate: {targetWait:0.0} ms{Compared(input.TargetCpuWaitBaselineMs)}",
+                waitCause.Action + longest + " One event-time second, delayed 2–3 seconds for ETW delivery." +
+                Baseline(input.TargetCpuWaitBaselineMs, "per-second target p99 estimates"), baseline: input.TargetCpuWaitBaselineMs);
         }
 
-        if (input.CpuWait is { } machineCpuWait)
+        if (machineWait is { } machineCpuWait)
         {
-            var hit = machineCpuWait.WorstProcess is null ? "" : $" Hit hardest: {machineCpuWait.WorstProcess} (p99 {machineCpuWait.WorstProcessP99Ms:0.0} ms).";
-            Add(findings, Heat.CpuWait, machineCpuWait.P99Ms, $"Threads waited up to {machineCpuWait.P99Ms:0.0} ms for a CPU core (p99)", waitCause.Action + hit);
+            var hit = machineCpuWait.WorstProcess is not null && double.IsFinite(machineCpuWait.WorstProcessP99Ms) &&
+                machineCpuWait.WorstProcessP99Ms >= 0
+                ? $" Highest ranked process p99: {machineCpuWait.WorstProcess} ({machineCpuWait.WorstProcessP99Ms:0.0} ms)." : "";
+            Add(findings, Heat.CpuWait, machineCpuWait.P99Ms, $"System CPU-ready wait p99 estimate: {machineCpuWait.P99Ms:0.0} ms{Compared(input.SystemCpuWaitBaselineMs)}",
+                waitCause.Action + hit + " One event-time second, delayed 2–3 seconds for ETW delivery." +
+                Baseline(input.SystemCpuWaitBaselineMs, "per-second system p99 estimates"), baseline: input.SystemCpuWaitBaselineMs);
         }
 
         var waitSymptoms = findings.Skip(findingsBeforeWait).ToList();
-        var waitBlamedTopOther = waitCause.BlamesTopOther && waitSymptoms.Count > 0;
+        var waitIncludesTopOther = waitCause.HasTopOtherContext && waitSymptoms.Count > 0;
 
         if (input.Target?.Bound == "GPU")
         {
@@ -117,46 +139,48 @@ public static class VerdictEngine
             }
         }
 
-        if (input.Drivers.Count > 0)
+        if (input.Drivers.FirstOrDefault(driver => double.IsFinite(driver.LongestMs) && driver.LongestMs >= 0 &&
+                                                   double.IsFinite(driver.CorePercent) && driver.CorePercent >= 0) is { } driver)
         {
-            var driver = input.Drivers[0];
             var level = Math.Max(Heat.DpcLongestMs.Level(driver.LongestMs), Heat.DpcCorePercent.Level(driver.CorePercent));
             if (Heat.SeverityOf(level) >= Severity.Notice)
             {
                 findings.Add(new Finding(Severity.Notice, Heat.LevelOf(Severity.Notice),
                     $"Driver interrupt activity observed: {driver.Description} ({driver.FileName})",
-                    $"Update or roll back this driver if stutter lines up with it. Longest interrupt {driver.LongestMs:0.00} ms; {CpuShare.Format(driver.CorePercent)} CPU over 10 s."));
+                    $"Longest interrupt {driver.LongestMs:0.00} ms; {CpuShare.Format(driver.CorePercent)} CPU over 10 s. Compare Interrupts with a recording taken during the slowdown; overlap alone does not establish cause."));
             }
         }
 
         if (coreInterrupt is { } core && Heat.SeverityOf(Heat.DpcCorePercent.Level(core)) >= Severity.Notice)
         {
-            var top = input.Drivers.MaxBy(driver => driver.CorePercent);
+            var top = input.Drivers.Where(driver => double.IsFinite(driver.CorePercent) && driver.CorePercent >= 0)
+                .MaxBy(driver => driver.CorePercent);
             var title = $"DPC/ISR kept the busiest CPU {core:0}% busy";
-            var source = input.KernelMaxCoreInterruptPercent is null ? " (coarse counter)" : " (exact kernel timing)";
+            var source = input.KernelMaxCoreInterruptPercent is not null ? " (kernel timing)" :
+                input.InterruptWindowSeconds is { } seconds ? $" (Windows counter, {seconds:0.#}-second average)" : " (Windows counter)";
             findings.Add(new Finding(Severity.Notice, Heat.LevelOf(Severity.Notice), title,
-                "Threads on that CPU can't run during DPC/ISR activity" + source + ". " +
-                (top is null ? "Check the Interrupts page for driver activity."
-                    : $"{top.FileName} has the highest recent driver total across CPUs; it is not necessarily responsible for this CPU's activity.")));
+                "Threads on that CPU can't run during DPC/ISR activity" + source + ". This alone does not establish a slowdown. " +
+                (top is null ? "Compare the Interrupts page with a recording taken during a slowdown."
+                    : $"{top.FileName} has the highest recent driver total across CPUs; it is not necessarily responsible for this CPU's activity. Compare Interrupts with a recording taken during a slowdown.")));
         }
 
         if (row is not null && row.HardFaultsPerSecond > 0)
         {
             var duration = row is { KernelCountersAvailable: true, HardFaultWaitMs: >= 0 and var ms, KernelSampleSeconds: > 0 and var seconds } &&
                 double.IsFinite(ms) && double.IsFinite(seconds)
-                ? $" Observed page-in durations total {ms:0} ms over {seconds:0.##} s; concurrent durations can overlap." : "";
+                ? $" Recent observed page-in durations total {ms:0} ms over {seconds:0.##} s; this delayed window may not overlap the current fault rate, and durations can overlap." : "";
             Add(findings, Heat.ProcessHardFaults, row.HardFaultsPerSecond, $"{name}: {row.HardFaultsPerSecond:0} hard faults/s",
                 "Page-ins include first-time and mapped-file loads, not just memory pressure." + duration);
         }
 
         if (system is { CommitPercentAvailable: true })
         {
-            Add(findings, Heat.Memory, system.CommitPercent, $"Memory commit at {system.CommitPercent:0}%", "Close unused apps or enlarge the page file. Near 100%, allocations fail.");
+            Add(findings, Heat.Memory, system.CommitPercent, $"Memory commit at {system.CommitPercent:0}%", "Check committed memory and the commit limit on the Memory page. Allocations can fail when the limit is reached.");
         }
 
         if (row?.DiskLatencyMs is { } diskMs)
         {
-            Add(findings, Heat.DiskLatency, diskMs, $"{name}'s completed disk requests average {diskMs:0} ms", "Check the Storage page for the busy drive. Average read/write service time, not whole file operations.");
+            Add(findings, Heat.DiskLatency, diskMs, $"{name}'s recent completed disk requests average {diskMs:0} ms", "Check the Storage page for the busy drive. This delayed estimate is average read/write service time, not whole file operations or proof of a current slowdown.");
         }
 
         if (system is { CpuPerformanceLimitAvailable: true } && system.CpuPerformanceLimitPercent < 100)
@@ -168,13 +192,13 @@ public static class VerdictEngine
         if (system?.CpuThermalHeadroomCelsius is { } thermalHeadroom && thermalHeadroom <= Heat.ThermalHeadroom.Bad + 2)
         {
             Add(findings, Heat.ThermalHeadroom, thermalHeadroom, $"CPU at {system.CpuTemperatureCelsius:0} C, {thermalHeadroom:0} C below its {system.CpuThermalLimitCelsius:0} C firmware limit",
-                "Improve CPU cooling. Boost drops as it nears the limit.");
+                "Check CPU temperatures and clocks during the slowdown. Being near the reported limit does not by itself prove throttling.");
         }
 
         if (system?.CpuPowerLimitUse is { Percent: >= 95 } powerUse)
         {
             Add(findings, Heat.PowerLimitUse, powerUse.Percent, $"CPU {powerUse.Name} at {powerUse.Percent:0}% of its firmware limit",
-                "Raise the firmware power limit if cooling allows. Boost is capped here.");
+                "Compare CPU clocks, temperature, and workload during the slowdown. A reading near a limit does not prove it caused a slowdown.");
         }
 
         if (system?.SaturatedCoreActiveMHz is { } coreMHz && system.CpuCoreBaseMHz > 0 &&
@@ -182,7 +206,7 @@ public static class VerdictEngine
         {
             findings.Add(new Finding(Severity.Warning, Heat.LevelOf(Severity.Warning),
                 $"Busiest CPU core runs {coreMHz:0} MHz while {system.CpuBusiestCoreBusyPercent:0}% busy, below its {system.CpuCoreBaseMHz:0} MHz base clock",
-                "Check cooling, VRM temperature and firmware power limits. A busy core below base is being held back, not idling."));
+                "Compare clock, temperature, and power readings during the slowdown; this observation does not identify the limiting factor."));
         }
 
         foreach (var fan in system?.BoardStoppedFans ?? [])
@@ -204,41 +228,52 @@ public static class VerdictEngine
             var fatal = hardware.Fatal > 0;
             var severity = fatal || recent.Length > 0 ? Severity.Problem : Severity.Warning;
             var latest = hardware.Events[^1];
-            findings.Add(new Finding(severity, Heat.LevelOf(severity),
+            var finding = new Finding(severity, Heat.LevelOf(severity),
                 fatal
                     ? $"{hardware.Fatal} uncorrected hardware error(s) logged by WHEA in the last {hardware.WindowDays} days"
                     : $"{hardware.Events.Count} corrected hardware error(s) logged by WHEA in the last {hardware.WindowDays} days{(recent.Length > 0 ? $", {recent.Length} in the last 24 h" : "")}",
-                $"Return CPU and memory to stock and re-check. Latest: {latest.Describe()}. Corrected errors point at unstable overclocks, marginal RAM or a flaky PCIe link; uncorrected ones crash.")
-            { History = recent.Length == 0 });
+                $"Latest: {latest.Describe()}. Check the event details and recurrence; corrected and uncorrected errors do not identify a cause on their own.")
+            { History = recent.Length == 0 };
+            findings.Add(finding);
+            if (recent.Any(error => error.Kind == HardwareErrorKind.Fatal || error.Uncorrected))
+                urgentEvents.Add(finding);
         }
 
         if (input.SystemEvents is { Available: true } systemEvents)
         {
+            var firstEventFinding = findings.Count;
             AddSystemEventFindings(findings, systemEvents, DateTime.Now);
+            if (systemEvents.Between(DateTime.Now.AddMinutes(-2), DateTime.Now)
+                .Any(item => item.Responsiveness && item.Weight >= SystemEventWeight.Significant && item.Area != SystemEventArea.Hardware))
+                urgentEvents.AddRange(findings.Skip(firstEventFinding).Where(finding => !finding.History));
         }
 
         if (system is { BoardMotherboardTemperatureAvailable: true })
         {
             Add(findings, Heat.MotherboardTemperature, system.BoardMotherboardTemperatureCelsius,
                 $"Motherboard sensor at {system.BoardMotherboardTemperatureCelsius:0} C",
-                "Improve case airflow. The board sensor reads air around the chipset and VRM.");
+                "Check the sensor's identity and compare readings during the slowdown; motherboard sensor locations vary.");
         }
 
         if (system is { WakeLatencyAvailable: true })
         {
-            Add(findings, Heat.Wake, system.WakeLatencyMs, $"The diagnostic timer woke {system.WakeLatencyMs:0.0} ms late", "Check CPU wait and driver interrupts for the cause. Overlay timer thread only.");
+            Add(findings, Heat.Wake, system.WakeLatencyMs, $"The diagnostic timer woke {system.WakeLatencyMs:0.0} ms late", "Compare CPU-ready waits and driver interrupts at the same time. This measures the diagnostic timer thread, not the target app.");
         }
 
-        if (!waitBlamedTopOther && input.MachineCpuPercent >= 85 && input.TopOther is { } other && Busy(other) >= 15)
+        if (!waitIncludesTopOther && input.MachineCpuPercent >= 85 && input.TopOther is { } other && Busy(other) >= 15)
         {
             findings.Add(new Finding(Severity.Warning, Heat.Load.Level(input.MachineCpuPercent), $"CPU {input.MachineCpuPercent:0}% busy, {other.Name} is {Busy(other):0}% busy",
-                $"Pause or lower the priority of {other.Name}, then check {name} again." +
-                (input.CpuWait is { } busyWait ? $" Threads waited up to {busyWait.P99Ms:0.0} ms for a core (p99)." : "")));
+                $"Check CPU activity for {other.Name} during the slowdown; high usage alone does not establish a cause." +
+                (machineWait is { } busyWait ? $" System CPU-ready wait p99 estimate: {busyWait.P99Ms:0.0} ms." : "")));
         }
 
-        if (input.Target?.LatencyMs is { } latency)
+        if (hasLatency && input.Target?.LatencyMs is { } latency)
         {
-            Add(findings, Heat.Latency, latency, $"{latency:0} ms reported latency ({input.Target.LatencySource})", "Cap FPS just below refresh or turn on the game's low-latency mode. PresentMon estimate, not measured input-to-display.");
+            var firstLatencyFinding = findings.Count;
+            Add(findings, Heat.Latency, latency, $"{latency:0} ms reported latency ({input.Target.LatencySource}){Compared(input.LatencyBaselineMs)}",
+                "Compare this source-specific estimate during the slowdown. It is not a measured input-to-display delay." +
+                Baseline(input.LatencyBaselineMs, "source-specific latency estimates"), baseline: input.LatencyBaselineMs);
+            responseSymptoms.AddRange(findings.Skip(firstLatencyFinding));
         }
 
         if (system is { PeerLossAvailable: true })
@@ -248,51 +283,55 @@ public static class VerdictEngine
 
         if (system is { PeerJitterAvailable: true })
         {
-            Add(findings, Heat.Jitter, system.PeerJitterMs, $"Network timing variation {system.PeerJitterMs:0} ms to {system.NetworkFlowPeer}", "Use a wired connection if this persists. TCP: Windows RTT variation estimator; UDP: receive-burst spacing.");
+            Add(findings, Heat.Jitter, system.PeerJitterMs, $"Network timing variation {system.PeerJitterMs:0} ms to {system.NetworkFlowPeer}", "Compare the connection during the slowdown. TCP: Windows RTT variation estimator; UDP: receive-burst spacing.");
         }
 
         findings.Sort((left, right) => right.Level.CompareTo(left.Level));
-        var worst = findings.FirstOrDefault(finding => finding.Severity >= Severity.Notice && !finding.History);
+        var worst = responseSymptoms.Concat(waitSymptoms).Concat(urgentEvents)
+            .Where(finding => finding.Severity >= Severity.Notice && !finding.History)
+            .MaxBy(finding => finding.Level);
         if (worst is null)
         {
-            var hasResponseEvidence = input.Target?.Frames is { Continuous: true } || input.Target?.LatencyMs is not null ||
-                row?.UiResponseMs is not null || row is { Hung: true };
-            if (!hasResponseEvidence && input.Target is null && input.CpuWait is { } machineWait)
+            var hasResponseEvidence = frames is not null || hasLatency || hasUiResponse || row is { Hung: true };
+            if (!hasResponseEvidence && input.Target is null && machineWait is not null)
             {
-                var headline = $"No system slowdown measured: threads got a core within {machineWait.P99Ms:0.0} ms (p99)";
-                const string detail = "Pick an app to also check its frames and UI.";
-                return new Verdict(Severity.Good, 0, headline, detail, findings);
+                var headline = $"System CPU-ready wait p99 estimate: {machineWait.P99Ms:0.0} ms";
+                const string detail = "This covers CPU scheduling only. Pick an app to check its Present intervals and UI response.";
+                return new Verdict(Severity.Notice, Heat.LevelOf(Severity.Notice), headline, detail, findings);
             }
 
             if (!hasResponseEvidence)
             {
                 var headline = $"{name}: response data unavailable";
                 var detail = "No continuous Present data or completed UI response check yet; system readings alone cannot establish it was responsive." +
-                    (row?.CpuWaitP99Ms is { } quietWait ? $" Its threads waited up to {quietWait:0.0} ms for a core (p99)." : "") +
-                    (input.CpuWait is { } systemWait ? $" System-wide, threads got a core within {systemWait.P99Ms:0.0} ms (p99)." : "");
+                    (row?.CpuWaitP99Ms is >= 0 and var quietWait && double.IsFinite(quietWait) ? $" Its CPU-ready wait p99 estimate: {quietWait:0.0} ms." : "") +
+                    (machineWait is { } systemWait ? $" System CPU-ready wait p99 estimate: {systemWait.P99Ms:0.0} ms." : "");
                 findings.Add(new Finding(Severity.Notice, Heat.LevelOf(Severity.Notice), headline, detail));
                 return new Verdict(Severity.Notice, Heat.LevelOf(Severity.Notice), headline, detail, findings);
             }
 
-            var frames = input.Target?.Frames is { Continuous: true } stats ? $" at {stats.Fps:0} Presents/s, 1% low {stats.OnePercentLowFps:0}" : "";
-            var good = findings.FirstOrDefault(finding => !finding.History);
-            var goodDetail = input.Target?.Frames is not { Continuous: true }
+            var frameDetail = frames is not null ? $" at {frames.Fps:0} Presents/s, 1% low {frames.OnePercentLowFps:0}" : "";
+            var good = findings.FirstOrDefault(finding => !finding.History && finding.Severity < Severity.Notice);
+            var goodDetail = frames is null
                 ? "No continuous Present data; rendering stalls can't be assessed." + (good is null ? "" : $" {good.Title}.")
-                : good?.Title ?? "Everything measured looks normal.";
-            return new Verdict(Severity.Good, 0, $"{name}: no slowdown detected{frames}", goodDetail, findings);
+                : good?.Title ?? "No response measurements qualified under the current criteria; unmeasured causes remain possible.";
+            if (findings.Any(finding => finding.Severity >= Severity.Notice))
+                goodDetail += " Background observations are listed in Details; they do not establish a slowdown.";
+            return new Verdict(Severity.Good, 0, $"{name}: no qualifying response finding in available measurements{frameDetail}", goodDetail, findings);
         }
 
-        return Synthesize(findings, responseSymptoms, waitSymptoms, worst);
+        return Synthesize(findings, responseSymptoms, waitSymptoms, urgentEvents, worst);
     }
 
     /// <summary>
     /// One moment, one verdict: what the user feels leads; the strongest condition present at the same moment is attached to it.
-    /// CPU-wait symptoms already name their cause.
+    /// CPU-wait symptoms include context to investigate without asserting a cause.
     /// </summary>
-    private static Verdict Synthesize(List<Finding> findings, List<Finding> responseSymptoms, List<Finding> waitSymptoms, Finding worst)
+    private static Verdict Synthesize(List<Finding> findings, List<Finding> responseSymptoms, List<Finding> waitSymptoms,
+        List<Finding> urgentEvents, Finding worst)
     {
         var symptom = responseSymptoms.Concat(waitSymptoms).Where(finding => finding.Severity >= Severity.Notice).MaxBy(finding => finding.Level);
-        if (symptom is null)
+        if (symptom is null || urgentEvents.Contains(worst) && worst.Level > symptom.Level)
         {
             return new Verdict(worst.Severity, worst.Level, worst.Title, worst.Detail, findings);
         }
@@ -302,10 +341,10 @@ public static class VerdictEngine
                 .Where(finding => finding.Severity >= Severity.Notice && !finding.History && !responseSymptoms.Contains(finding))
                 .MaxBy(finding => finding.Level) is { } condition)
         {
-            detail += $" Also now: {condition.Title}.";
+            detail += $" Also observed: {condition.Title}. This does not establish a cause.";
         }
 
-        return new Verdict(worst.Severity, worst.Level, symptom.Title, detail, findings);
+        return new Verdict(symptom.Severity, symptom.Level, symptom.Title, detail, findings);
     }
 
     /// <summary>
@@ -314,30 +353,31 @@ public static class VerdictEngine
     // Contention compares scheduler time on both sides; utility moves with boost.
     private static double Busy(ProcessRow row) => row.BusyCpuPercent ?? row.CpuPercent;
 
-    internal static (string Action, bool BlamesTopOther) CpuWaitCause(VerdictInput input, double? coreInterrupt)
+    internal static (string Action, bool HasTopOtherContext) CpuWaitCause(VerdictInput input, double? coreInterrupt)
     {
         if (coreInterrupt is { } core && Heat.SeverityOf(Heat.DpcCorePercent.Level(core)) >= Severity.Notice &&
-            input.Drivers.MaxBy(driver => driver.CorePercent) is { } driver)
+            input.Drivers.Where(driver => double.IsFinite(driver.CorePercent) && driver.CorePercent >= 0)
+                .MaxBy(driver => driver.CorePercent) is { } driver)
         {
-            return ($"Check Interrupts: the busiest CPU spent {core:0}% in DPC/ISR. {driver.FileName} had the highest recent total across CPUs; its contribution to that CPU is unknown.", false);
+            return ($"Check Interrupts: the busiest CPU spent {core:0}% in DPC/ISR. {driver.FileName} had the highest recent total across CPUs; its contribution to that CPU is unknown, and the activity may not overlap the delayed wait.", false);
         }
 
         if (input.MachineCpuPercent >= 85 && input.TopOther is { } other && Busy(other) >= 15)
         {
-            return ($"Pause or lower the priority of {other.Name}: CPU is {input.MachineCpuPercent:0}% busy and it is {Busy(other):0}% busy.", true);
+            return ($"Check {other.Name} in CPU details: the system is {input.MachineCpuPercent:0}% busy and that process is {Busy(other):0}% busy. Current usage may not coincide with the delayed wait and does not establish cause.", true);
         }
 
         if (input.MachineCpuPercent >= 85)
         {
-            return ($"Close background work: CPU is {input.MachineCpuPercent:0}% busy across many processes.", false);
+            return ($"Check CPU details: the system is {input.MachineCpuPercent:0}% busy. Compare process activity during the wait.", false);
         }
 
         if (input.System is { CpuPerformanceLimitAvailable: true, CpuPerformanceLimitPercent: < 100 } limited)
         {
-            return ($"Check power plan and cooling: Windows caps the CPU at {limited.CpuPerformanceLimitPercent:0}%.", false);
+            return ($"Check CPU details: Windows reports a {limited.CpuPerformanceLimitPercent:0}% performance limit. Its relationship to this wait is not established.", false);
         }
 
-        return ("Check the CPU page for bursty work running alongside; cores aren't full, so waits come from short spikes or priority.", false);
+        return ("Check the CPU page for activity during the wait. The cause cannot be established from average CPU usage alone.", false);
     }
 
     /// <summary>
@@ -351,9 +391,9 @@ public static class VerdictEngine
             .ToArray();
         if (recent.Length > 0)
         {
-            var latest = recent[^1];
+            var latest = recent.OrderByDescending(item => item.Weight).ThenByDescending(item => item.Time).First();
             findings.Add(new Finding(Severity.Warning, Heat.LevelOf(Severity.Warning),
-                $"Windows just logged: {latest.Title}" + (recent.Length > 1 ? $" (+{recent.Length - 1} more)" : ""),
+                $"Windows recently logged: {latest.Title}" + (recent.Length > 1 ? $" (+{recent.Length - 1} more)" : ""),
                 $"{latest.Source} at {latest.Time:HH:mm:ss}. {latest.Advice} The Events tab shows the 7-day picture."));
         }
 
@@ -369,13 +409,24 @@ public static class VerdictEngine
         }
     }
 
-    private static void Add(List<Finding> findings, HeatScale scale, double value, string title, string detail, Severity minimumSeverity = Severity.Notice)
+    private static void Add(List<Finding> findings, HeatScale scale, double value, string title, string detail,
+        Severity minimumSeverity = Severity.Notice, double? baseline = null)
     {
+        if (!double.IsFinite(value)) return;
         var level = scale.Level(value);
         var severity = Heat.SeverityOf(level);
-        if (severity >= minimumSeverity)
+        if (severity >= minimumSeverity && !(severity < Severity.Problem &&
+            baseline is >= 0 and var normal && double.IsFinite(normal) && value <= normal))
         {
             findings.Add(new Finding(severity, level, title, detail));
         }
     }
+
+    private static string Baseline(double? value, string description) =>
+        value is >= 0 and var baseline && double.IsFinite(baseline)
+            ? $" Typical: {baseline:0.00} ms (median of per-second {description} in the preceding 60 s, excluding the latest 5 s)."
+            : " A 60-second baseline is not available.";
+
+    private static string Compared(double? value) =>
+        value is >= 0 and var baseline && double.IsFinite(baseline) ? $" (usual {baseline:0.00} ms)" : "";
 }

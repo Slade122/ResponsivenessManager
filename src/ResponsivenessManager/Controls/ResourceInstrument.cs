@@ -41,7 +41,8 @@ internal sealed class ResourceInstrument(string title, Color accent, Func<Conten
     }
 
     public void Update(IReadOnlyList<CardMetric> metrics, double? sparkValue, double sparkMaximum, Brush? sparkBrush, string sparkToolTip,
-        string unit = "%", bool observedScale = false, DateTime? sampleTime = null, long? sampleMilliseconds = null)
+        string unit = "%", bool observedScale = false, DateTime? sampleTime = null, long? sampleMilliseconds = null,
+        bool render = true)
     {
         Metrics = metrics;
         PrimarySeries = sparkToolTip.Split(',')[0];
@@ -57,8 +58,10 @@ internal sealed class ResourceInstrument(string title, Color accent, Func<Conten
             graphMetrics[metric.Label] = (metric.GraphUnit, metric.GraphMaximum);
         }
         History.Add(sampleMilliseconds ?? Environment.TickCount64, sampleTime ?? DateTime.Now, values);
-        refreshGraph?.Invoke();
+        if (render) refreshGraph?.Invoke();
     }
+
+    public void AddGap(long milliseconds, DateTime time) => History.Add(milliseconds, time, new Dictionary<string, double?>());
 
     public static string Quantity(double value, string unit) => unit == "B/s" ? ByteUnits.Rate(value)
         : unit == "%" ? value.ToString(value < 10 ? "0.0'%'" : "0'%'") : ByteUnits.Quantity(value, unit, "0.##");

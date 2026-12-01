@@ -74,6 +74,28 @@ public sealed partial class MainWindow
         AddCombo("Backdrop", ["None", "Mica", "Mica Alt", "Acrylic"], settings.Backdrop, value => { settings.Backdrop = value; SaveSettings(); ApplyAppTheme(); });
 
         AddSection("General");
+        string[] intervalLabels = ["0.25 seconds", "0.5 seconds", "1 second", "2 seconds"];
+        int[] intervalValues = [250, 500, 1000, 2000];
+        ComboBox? intervalPicker = null;
+        intervalPicker = AddCombo("Live calculation interval", intervalLabels,
+            intervalLabels[Math.Max(0, Array.IndexOf(intervalValues, settings.SampleIntervalMilliseconds))], value =>
+        {
+            var interval = intervalValues[Array.IndexOf(intervalLabels, value)];
+            if (interval != settings.SampleIntervalMilliseconds && (engine.Recorder.IsRecording || defenderRecordingActive))
+            {
+                Notify("Stop recording before changing the calculation interval.");
+                intervalPicker!.SelectedIndex = Array.IndexOf(intervalValues, settings.SampleIntervalMilliseconds);
+                return;
+            }
+            settings.SampleIntervalMilliseconds = interval;
+            ApplySampleInterval();
+            SaveSettings();
+        });
+        settingsContent.Children.Add(new TextBlock
+        {
+            Text = "Some sensors and safety controls use separate intervals. ETW CPU readings use one-second windows. Stop recording before changing this setting.",
+            TextWrapping = TextWrapping.Wrap, Foreground = ViewModels.HeatBrushes.Label,
+        });
         string[] measurementLabels = ["Busy time", "Windows utility", "Clock capacity", "ETW scheduler"];
         string[] measurementValues = ["Time", "Utility", "Capacity", "Etw"];
         AddCombo("CPU measurement", measurementLabels,
@@ -334,6 +356,11 @@ public sealed partial class MainWindow
         {
             var json = await File.ReadAllTextAsync(file.Path);
             if (!AppSettings.TryImportJson(json, out var imported, out _)) { Notify("Settings file is invalid."); return; }
+            if ((engine.Recorder.IsRecording || defenderRecordingActive) && imported!.SampleIntervalMilliseconds != settings.SampleIntervalMilliseconds)
+            {
+                Notify("Stop recording before changing the calculation interval.");
+                return;
+            }
             if (!FanControlEnabledMenuItem.IsEnabled)
             {
                 Notify("Wait for the current change to finish.");
@@ -345,6 +372,7 @@ public sealed partial class MainWindow
             settings.FanControlEnabled = fanEnabled;
             symbolConfiguration = settings.Symbols;
             ApplyCpuMeasurement();
+            ApplySampleInterval();
             TopmostMenuItem.IsChecked = settings.AlwaysOnTop;
             if (Presenter is { } presenter) presenter.IsAlwaysOnTop = settings.AlwaysOnTop;
             OverlayAutoStartMenuItem.IsChecked = settings.StartOverlay;
@@ -367,12 +395,25 @@ public sealed partial class MainWindow
         _ => CpuMeasurement.Utility,
     };
 
+    private void ApplySampleInterval()
+    {
+        engine.SampleIntervalMilliseconds = settings.SampleIntervalMilliseconds;
+        if (monitorTimer is not null)
+            monitorTimer.Interval = TimeSpan.FromMilliseconds(settings.SampleIntervalMilliseconds);
+        processInspector?.SetSampleInterval(settings.SampleIntervalMilliseconds);
+    }
+
     private async void ResetSettings_Click(object sender, RoutedEventArgs e)
     {
         var dialog = NewDialog("Reset all settings?");
         dialog.Content = "This restores defaults and keeps the current fan-control state.";
         dialog.PrimaryButtonText = "Reset"; dialog.CloseButtonText = "Cancel";
         if (await ShowDialogAsync(dialog) != ContentDialogResult.Primary) return;
+        if ((engine.Recorder.IsRecording || defenderRecordingActive) && settings.SampleIntervalMilliseconds != 1000)
+        {
+            Notify("Stop recording before resetting the calculation interval.");
+            return;
+        }
         var defaults = new AppSettings
         {
             FanControlEnabled = settings.FanControlEnabled,
@@ -380,6 +421,7 @@ public sealed partial class MainWindow
         settings = defaults;
         symbolConfiguration = null;
         ApplyCpuMeasurement();
+        ApplySampleInterval();
         if (Presenter is { } presenter) presenter.IsAlwaysOnTop = false;
         TopmostMenuItem.IsChecked = false;
         OverlayAutoStartMenuItem.IsChecked = false;

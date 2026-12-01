@@ -101,6 +101,8 @@ internal sealed class ProcessInspectorWindow : Window
     private int sortColumn;
     private bool sortDescending;
 
+    public void SetSampleInterval(int milliseconds) => timer.Interval = TimeSpan.FromMilliseconds(milliseconds);
+
     private void ApplyInspectorTheme()
     {
         if (Content is FrameworkElement root) root.RequestedTheme = ThemePalette.IsLight ? ElementTheme.Light : ElementTheme.Dark;

@@ -15,6 +15,7 @@ public sealed partial class MainWindow
         if (closed) return;
         var schedulerRecoveryError = recovery.Errors.Count == 0 ? null : string.Join("\n", recovery.Errors);
         ApplyCpuMeasurement();
+        ApplySampleInterval();
         engine.Start();
         if (schedulerRecoveryError is not null) Notify(schedulerRecoveryError);
         else if (recovery.StoppedSessions > 0)

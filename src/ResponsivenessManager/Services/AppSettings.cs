@@ -28,6 +28,7 @@ public sealed class AppSettings
     /// <summary>App-wide CPU measurement: Time (busy), Utility (Windows % Processor Utility) or Etw (scheduler running time).</summary>
     public string CpuMeasurement { get; set; } = "Utility";
 
+    public int SampleIntervalMilliseconds { get; set; } = 1000;
 
     public bool CpuUserKernelOverlay { get; set; } = true;
     public bool? CpuShowUser { get; set; }
@@ -119,6 +120,7 @@ public sealed class AppSettings
                 settings.RowDensity is not ("Compact" or "Normal" or "Comfortable") ||
                 settings.Backdrop is not ("None" or "Mica" or "Mica Alt" or "Acrylic") ||
                 settings.CpuMeasurement is not ("Time" or "Utility" or "Capacity" or "Etw") ||
+                settings.SampleIntervalMilliseconds is not (250 or 500 or 1000 or 2000) ||
                 settings.DefaultGraphHistoryMinutes is not (1 or 5 or 15) ||
                 settings.AccentColor is null || settings.AccentColor != "Windows" && !System.Text.RegularExpressions.Regex.IsMatch(settings.AccentColor, "^#[0-9A-Fa-f]{6}$"))
                 throw new JsonException("Settings contain an unsupported value.");
@@ -152,7 +154,13 @@ public sealed class AppSettings
         {
             if (File.Exists(filePath))
             {
-                return JsonSerializer.Deserialize(File.ReadAllText(filePath), SettingsJsonContext.Default.AppSettings) ?? new AppSettings();
+                var loaded = JsonSerializer.Deserialize(File.ReadAllText(filePath), SettingsJsonContext.Default.AppSettings) ?? new AppSettings();
+                if (loaded.SampleIntervalMilliseconds is not (250 or 500 or 1000 or 2000))
+                {
+                    System.Diagnostics.Trace.WriteLine($"Invalid calculation interval {loaded.SampleIntervalMilliseconds}; using 1000 ms.");
+                    loaded.SampleIntervalMilliseconds = 1000;
+                }
+                return loaded;
             }
         }
         catch (Exception exception) when (exception is IOException or JsonException or UnauthorizedAccessException)

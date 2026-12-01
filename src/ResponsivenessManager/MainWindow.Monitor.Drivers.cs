@@ -193,7 +193,7 @@ public sealed partial class MainWindow
         else driverDisplayedSnapshot = snapshot;
         var now = paused ? snapshot.MonotonicMilliseconds : Environment.TickCount64;
         var fresh = now - snapshot.MonotonicMilliseconds is >= -3500 and <= 3500;
-        var interruptsAvailable = fresh && snapshot.Status.KernelSampleComplete;
+        var interruptsAvailable = fresh && snapshot.Status.KernelSampleComplete && snapshot.KernelDriverWindowEndTicks is not null;
         var filtersAvailable = fresh && snapshot.FilterTracing;
         var inventory = paused ? driverFrozenInventory : monitorData.DriverInventory;
         var inventoryFresh = inventory.Milliseconds > 0 && now - inventory.Milliseconds is >= -3500 and <= 90_000;
@@ -211,7 +211,8 @@ public sealed partial class MainWindow
             ApplyDriverHistory(snapshot, interruptsAvailable);
             ApplyDriverCores(interruptsAvailable ? snapshot.CoreInterruptPercent : null);
             status = !fresh ? "Interrupt readings are stale." : !snapshot.Status.KernelTracing ? "Interrupt timing requires kernel tracing."
-                : !snapshot.Status.KernelSampleComplete ? "Interrupt timing incomplete: trace events were lost." : null;
+                : !snapshot.Status.KernelSampleComplete ? "Interrupt timing incomplete: trace events were lost."
+                : snapshot.KernelDriverWindowEndTicks is null ? "Waiting for a healthy delayed interrupt window." : null;
         }
         else if (Showing(DriversPage, 1))
         {

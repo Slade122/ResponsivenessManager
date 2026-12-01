@@ -213,6 +213,7 @@ public sealed class DefenderPerformanceTests
             Target = new(2, "editor", true, null, null, null, null),
         };
         Assert.True(DefenderPerformance.Observe(snapshot).Coincided);
+        Assert.False(DefenderPerformance.Observe(snapshot with { KernelEventWindowEndTicks = 10 }).Coincided);
         snapshot = snapshot with
         {
             Processes = [target],
@@ -221,6 +222,7 @@ public sealed class DefenderPerformanceTests
         Assert.False(DefenderPerformance.Observe(snapshot).Coincided);
         snapshot = snapshot with { DefenderInterruptDrivers = [new("WdNisDrv.sys", 1, 0, 2, 2, null)] };
         Assert.True(DefenderPerformance.Observe(snapshot).Coincided);
+        Assert.False(DefenderPerformance.Observe(snapshot with { KernelDriverWindowEndTicks = 10 }).Coincided);
     }
 
     [Fact]
@@ -288,5 +290,6 @@ public sealed class DefenderPerformanceTests
 
     private static MonitorSnapshot Snapshot(IReadOnlyList<ProcessRow> processes) =>
         new(DateTime.Now, null, null, 0, processes, [], [], 0,
-            new(Severity.Good, 0, "", "", []), new(false, true, null, 0, 0, 0, 0), SampleSeconds: 1);
+            new(Severity.Good, 0, "", "", []), new(false, true, null, 0, 0, 0, 0), SampleSeconds: 1)
+        { KernelDriverSampleSeconds = 1 };
 }

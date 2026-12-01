@@ -1,4 +1,5 @@
 using ResponsivenessManager.Core;
+using ResponsivenessManager.Core.Analysis;
 using ResponsivenessManager.Core.Collectors;
 using ResponsivenessManager.Core.Hardware;
 using ResponsivenessManager.Core.Recording;
@@ -96,6 +97,106 @@ public sealed class RecordingAccuracyTests
         };
         var metric = RecordingMetrics.From(frames).Single(metric => metric.Name == "Gateway probe elapsed time (avg)");
         Assert.Equal(1, metric.Value);
+    }
+
+    [Fact]
+    public void GpuDeviceCreationRateDoesNotDependOnSampleGrouping()
+    {
+        var first = Frame(0);
+        var last = Frame(59);
+        var combined = first with { Evidence = first.Evidence! with
+        {
+            GpuCreations = [new(Start, 42, "worker.exe", 4, 10)],
+        }};
+        var splitFirst = first with { Evidence = first.Evidence! with
+        {
+            GpuCreations = [new(Start, 42, "worker.exe", 2, 5)],
+        }};
+        var splitLast = last with { Evidence = last.Evidence! with
+        {
+            GpuCreations = [new(Start.AddSeconds(59), 42, "worker.exe", 2, 5)],
+        }};
+
+        static double Rate(RecordingFrame[] frames) => RecordingMetrics.From(frames)
+            .Single(metric => metric.Name == "GPU device creations per minute").Value;
+        Assert.Equal(4, Rate([combined, last]));
+        Assert.Equal(4, Rate([splitFirst, splitLast]));
+    }
+
+    [Fact]
+    public void RepeatedKernelWindowIsCountedOnceWithoutDiscardingCpuSamples()
+    {
+        var first = Frame(0, Process(1)) with { TopDriverLongestMs = 2 };
+        first = first with { Evidence = first.Evidence! with
+        {
+            KernelEventWindowEndTicks = 10,
+            KernelDriverWindowEndTicks = 10,
+            KernelSampleSeconds = 1,
+            InterruptDrivers = [new("example.sys", 8, 0, 20, 2, Start)],
+        }};
+        var repeated = first with { MachineCpuPercent = 90 };
+        var next = Frame(1, Process(1) with { DiskReadMBps = 0, DiskWriteMBps = 0 }) with
+        {
+            TopDriverLongestMs = 4,
+        };
+        next = next with { Evidence = next.Evidence! with
+        {
+            KernelEventWindowEndTicks = 20,
+            KernelDriverWindowEndTicks = 20,
+            KernelSampleSeconds = 1,
+            InterruptDrivers = [new("example.sys", 4, 0, 10, 4, Start)],
+        }};
+
+        var metrics = RecordingMetrics.From([first, repeated, repeated, repeated, next]);
+        Assert.Equal(3 * 1_048_576.0, metrics.Single(item => item.Group == "Process: worker.exe" && item.Name == "Disk rate (avg)").Value);
+        Assert.Equal(2, metrics.Single(item => item.Group == "Driver: example.sys" && item.Name == "Samples among longest").Value);
+        Assert.Equal(58, metrics.Single(item => item.Name == "Total CPU (avg)").Value);
+    }
+
+    [Fact]
+    public void ProcessFirstSeenInLaterCopyOfWindowStillHasIoRecorded()
+    {
+        var empty = Frame(0);
+        empty = empty with { Evidence = empty.Evidence! with { KernelEventWindowEndTicks = 10 } };
+        var present = Frame(1, Process(1));
+        present = present with { Evidence = present.Evidence! with { KernelEventWindowEndTicks = 10 } };
+
+        var metrics = RecordingMetrics.From([empty, present]);
+        Assert.Equal(6 * 1_048_576.0, metrics.Single(item => item.Group == "Process: worker.exe" && item.Name == "Disk rate (avg)").Value);
+    }
+
+    [Fact]
+    public void DriverCountsUseTheirOwnDurationWhenIoWindowDiffers()
+    {
+        var frame = Frame(0);
+        frame = frame with { Evidence = frame.Evidence! with
+        {
+            KernelSampleSeconds = 1,
+            KernelDriverSampleSeconds = 0.25,
+            InterruptDrivers = [new("example.sys", 8, 0, 20, 1, Start)],
+        }};
+
+        var metrics = RecordingMetrics.From([frame]);
+        Assert.Equal(32, metrics.Single(item => item.Group == "Driver: example.sys" && item.Name == "DPCs (avg)").Value);
+    }
+
+    [Fact]
+    public void FilterSummaryDeduplicatesItsOwnWindowsIndependently()
+    {
+        var first = Frame(0);
+        first = first with { Evidence = first.Evidence! with
+        {
+            FilterWindowEndTicks = 10,
+            FileSystemFilters = [new FilterRow("filter.sys", "", null, 2, 1, 1)],
+        }};
+        var next = first with { Evidence = first.Evidence! with
+        {
+            FilterWindowEndTicks = 20,
+            FileSystemFilters = [new FilterRow("filter.sys", "", null, 4, 1, 1)],
+        }};
+
+        var metrics = RecordingMetrics.From([first, first, first, first, next]);
+        Assert.Equal(3, metrics.Single(item => item.Group == "Filter: filter.sys" && item.Name == "Callbacks (avg)").Value);
     }
 
     [Fact]
