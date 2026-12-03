@@ -3,6 +3,20 @@ namespace ResponsivenessManager.Tests;
 public sealed class SettingsCompatibilityTests
 {
     [Fact]
+    public void StartupResultsNavigationDoesNotChangeTheApplicationStartPage()
+    {
+        Assert.True(ResponsivenessManager.Services.AppSettings.TryImportJson(
+            "{\"StartupView\":3}", out var settings, out _));
+        Assert.Equal(3, settings!.StartupView);
+        Assert.Equal(5, settings.StartupResultsView);
+        settings.StartupResultsView = 1;
+        var json = System.Text.Json.JsonSerializer.Serialize(settings, ResponsivenessManager.Services.SettingsJsonContext.Default.AppSettings);
+        Assert.True(ResponsivenessManager.Services.AppSettings.TryImportJson(json, out var saved, out _));
+        Assert.Equal(3, saved!.StartupView);
+        Assert.Equal(1, saved.StartupResultsView);
+    }
+
+    [Fact]
     public void OldSettingsJsonLoadsNewAppearanceDefaults()
     {
         Assert.True(ResponsivenessManager.Services.AppSettings.TryImportJson("{\"Tab\":7}", out var settings, out var error));

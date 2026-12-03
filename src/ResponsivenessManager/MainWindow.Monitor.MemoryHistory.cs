@@ -103,10 +103,6 @@ public sealed partial class MainWindow
         plots.SizeChanged += (_, _) => Arrange();
         Arrange();
         body.Children.Add(plots);
-        var note = MemoryText("Page faults: system-wide. Hard faults: sampled processes requiring disk access.", 12);
-        note.Foreground = HeatBrushes.Label;
-        AutomationProperties.SetAutomationId(note, "MemoryFaultsExplanation");
-        body.Children.Add(note);
         return body;
     }
 

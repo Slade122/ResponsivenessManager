@@ -69,14 +69,16 @@ public sealed partial class MainWindow
             defenderComponents.SetRows(matches);
             defenderComponentSection.SetSummary($"{matches.Length:N0} of {rows.Count:N0} known drivers");
         }
-        DefenderTargetText.Text = fresh ? DefenderPerformance.DescribeTarget(snapshot, evidence) : "Target readings are stale.";
+        DefenderTargetText.Text = fresh && evidence.TargetName is null ? "No target selected."
+            : fresh ? DefenderPerformance.DescribeTarget(snapshot, evidence) : "Target readings are stale.";
         IEnumerable<DefenderLiveEvidence> history = paused ? defenderFrozenHistory : defenderHistory;
         var recent = history.Where(item => item.Coincided && evidence.Time - item.Time >= TimeSpan.Zero &&
             evidence.Time - item.Time <= TimeSpan.FromMinutes(1)).ToArray();
         DefenderOverlapText.Text = !fresh ? "Overlap readings are stale." : recent.Length == 0
-            ? "No overlap observed in the last minute; missing data can hide activity or hitches."
-            : $"{recent.Length} overlapping samples in the last minute. Not proof of cause.";
-        DefenderLiveStatus.Text = $"Sample {evidence.Time:T} | Known components only; protection work is not fully measured." +
+            ? "No overlap observed in the last minute · coverage unverified."
+            : $"{recent.Length} overlapping samples in the last minute · not causation.";
+        ToolTipService.SetToolTip(DefenderOverlapText, "Missing data can hide activity or hitches. Overlap does not prove cause.");
+        DefenderLiveStatus.Text = $"Sample {evidence.Time:T} | Known components only" +
             (uiSnapshotLoss > 0 ? $"\nUI history incomplete: {uiSnapshotLoss:N0} sample(s) lost." : "") +
             (uiSchedulingFailures > 0 ? $"\nUI refresh delayed by {uiSchedulingFailures:N0} scheduling failure(s)." : "") +
             (evidence.DriverInventory?.Error is { } error ? $"\nDriver inventory: {error}" : "") +
@@ -160,7 +162,8 @@ public sealed partial class MainWindow
             DefenderReportStatus.Text = report.ScanCount == 0
                 ? "No scan events captured."
                 : $"{report.ScanCount} events | {report.TotalMs:0.00} ms total | {report.MaximumMs:0.00} ms longest\n" +
-                    $"{overlap}/{hitches.Length} target hitches overlapped scans. Not proof of cause.";
+                    $"{overlap}/{hitches.Length} target hitches overlapped scans.";
+            ToolTipService.SetToolTip(DefenderReportStatus, "Overlap does not prove cause.");
             DefenderReportStatus.Text += "\nHitch coverage unverified; late events may be missing.";
             if (result.EventsLost > 0 || defenderCaptureEvidence.UiSamplesLost > 0 || !uiDrainComplete || defenderCaptureEvidence.SampleLimitReached || defenderCaptureEvidence.HitchLimitReached)
                 DefenderReportStatus.Text += "\nPartial evidence - see details.";

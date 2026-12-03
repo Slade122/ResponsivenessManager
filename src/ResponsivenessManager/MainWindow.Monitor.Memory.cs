@@ -147,9 +147,7 @@ public sealed partial class MainWindow
         var technical = new StackPanel { Spacing = 6 };
         technical.Children.Add(tableHeading);
         technical.Children.Add(memoryScanStatus);
-        var scope = MemoryText("Windows physical-page categories and states, not an app-by-app RAM breakdown.", 12);
-        scope.Foreground = HeatBrushes.Label;
-        technical.Children.Add(scope);
+        ToolTipService.SetToolTip(title, "Windows physical-page categories and states, not an app-by-app RAM breakdown.");
         memoryPfnBar = new Grid { Height = 10, ColumnSpacing = 1 };
         AutomationProperties.SetAutomationId(memoryPfnBar, "MemoryPfnBar");
         AutomationProperties.SetName(memoryPfnBar, "PFN map");

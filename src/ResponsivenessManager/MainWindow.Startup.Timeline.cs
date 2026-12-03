@@ -21,6 +21,16 @@ public sealed partial class MainWindow
 {
     private Canvas startupSharedCanvas = null!;
     private StackPanel startupSharedLabels = null!;
+    private StackPanel startupAdvancedPhaseList = null!;
+    private StackPanel startupAdvancedDiagramRows = null!;
+    private TextBlock startupAdvancedDetail = null!, startupAdvancedDiagramSummary = null!;
+    private ComboBox startupAdvancedSource = null!;
+    private FrameworkElement startupAdvancedActivity = null!, startupAdvancedDiagram = null!;
+    private Button startupAdvancedOpenPhase = null!;
+    private StartupBootPhase? startupAdvancedSelectedPhase;
+    private bool startupAdvancedSourceUpdating;
+    private bool startupAdvancedCompact;
+    private string? startupAdvancedSourceRunId;
     private TextBlock startupSharedSummary = null!;
     private TextBlock startupSharedCoverage = null!, startupSharedLegend = null!, startupSharedTableTitle = null!;
     private Border startupIntervalHost = null!;
@@ -58,6 +68,13 @@ public sealed partial class MainWindow
         var overview = new StackPanel { Spacing = 8, Padding = new Thickness(12, 8, 12, 4) };
         startupTimelineOverview = overview;
         var controls = new Controls.WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 4 };
+        controls.Children.Add(StartupButton("Boot phases and Windows reports", "StartupAdvancedPhases", (_, _) =>
+        {
+            startupViewIndex = 0;
+            SelectStartupView();
+        }));
+        controls.Children.Add(StartupButton("Measurement details", "StartupAdvancedMeasurements",
+            async (_, _) => await ShowDefenderDetailsAsync("Startup measurements", StartupMeasurementDetails())));
         startupSharedMetric = StartupCombo();
         foreach (var name in new[] { "CPU work", "Disk reads", "Disk writes", "Private commit", "Private RAM",
             "Waiting for CPU", "Blocked thread time", "Hard-fault reads" })
@@ -135,7 +152,7 @@ public sealed partial class MainWindow
         selectionBar.Children.Add(appControls);
         overview.Children.Add(selectionBar);
         overview.Children.Add(startupSharedCoverage);
-        startupSharedLegend = StartupCaption("Drag across time to select. Click an app to filter. Thin line = process lifetime; brighter blocks = more work within that app.");
+        startupSharedLegend = StartupCaption("");
         overview.Children.Add(startupSharedLegend);
         var lanes = new Grid { ColumnSpacing = 8 };
         lanes.ColumnDefinitions.Add(new() { Width = new GridLength(210) });
@@ -146,6 +163,8 @@ public sealed partial class MainWindow
             MinHeight = 120, VerticalAlignment = VerticalAlignment.Top };
         AutomationProperties.SetAutomationId(startupSharedCanvas, "StartupSharedTimeline");
         AutomationProperties.SetName(startupSharedCanvas, "Shared startup timeline. Drag to select an interval, or use the From and To controls.");
+        ToolTipService.SetToolTip(startupSharedCanvas,
+            "Drag across time to select. Click an app to filter. Thin line: process lifetime. Brighter blocks: more activity.");
         Grid.SetColumn(startupSharedCanvas, 1);
         lanes.Children.Add(startupSharedCanvas);
         startupSharedCanvas.SizeChanged += (_, args) =>
@@ -223,7 +242,251 @@ public sealed partial class MainWindow
         processView.Children.Add(startupIntervalHost);
         Grid.SetRow(processView, 2);
         root.Children.Add(processView);
-        return root;
+        var explorer = new Grid { ColumnSpacing = 8, Padding = new Thickness(12, 8, 12, 12) };
+        var phaseList = new StackPanel { Spacing = 4, Padding = new Thickness(8) };
+        var phaseTitle = StartupText("Boot analysis", size: 14);
+        phaseTitle.FontWeight = FontWeights.SemiBold;
+        phaseList.Children.Add(phaseTitle);
+        startupAdvancedPhaseList = new StackPanel { Spacing = 3 };
+        phaseList.Children.Add(startupAdvancedPhaseList);
+        var phasePanel = new ScrollViewer { Content = phaseList, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Disabled };
+        var detailPanel = new StackPanel { Spacing = 6, Padding = new Thickness(8) };
+        var detailTitle = StartupText("Evidence details", size: 14);
+        detailTitle.FontWeight = FontWeights.SemiBold;
+        detailPanel.Children.Add(detailTitle);
+        startupAdvancedDetail = StartupText("Select a recorded phase to inspect its evidence.");
+        detailPanel.Children.Add(startupAdvancedDetail);
+        startupAdvancedOpenPhase = StartupButton("Explore recorded phase", "StartupAdvancedOpenPhase", (_, _) =>
+        {
+            if (startupAdvancedSelectedPhase is { } phase) FocusStartupPhase(phase);
+        });
+        startupAdvancedOpenPhase.Visibility = Visibility.Collapsed;
+        detailPanel.Children.Add(startupAdvancedOpenPhase);
+        var detailScroll = new ScrollViewer { Content = detailPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Disabled };
+        var center = new Grid();
+        center.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        center.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+        var diagramToolbar = new Controls.WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 4, Margin = new Thickness(8) };
+        var diagramButton = StartupButton("Phase diagram", "StartupAdvancedDiagram");
+        var activityButton = StartupButton("Activity timeline", "StartupAdvancedActivity");
+        diagramToolbar.Children.Add(diagramButton);
+        diagramToolbar.Children.Add(activityButton);
+        startupAdvancedSource = StartupCombo();
+        startupAdvancedSource.Items.Add("Recorded phases");
+        startupAdvancedSource.Items.Add("Windows-reported intervals");
+        AutomationProperties.SetName(startupAdvancedSource, "Phase diagram source");
+        diagramToolbar.Children.Add(startupAdvancedSource);
+        center.Children.Add(diagramToolbar);
+        var diagramContent = new StackPanel { Spacing = 8, Padding = new Thickness(8) };
+        var diagramTitle = StartupText("Boot analysis · phase diagram", size: 14);
+        diagramTitle.FontWeight = FontWeights.SemiBold;
+        diagramContent.Children.Add(diagramTitle);
+        startupAdvancedDiagramSummary = StartupCaption("");
+        diagramContent.Children.Add(startupAdvancedDiagramSummary);
+        startupAdvancedDiagramRows = new StackPanel { Spacing = 4 };
+        diagramContent.Children.Add(startupAdvancedDiagramRows);
+        var diagram = new ScrollViewer { Content = diagramContent, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        startupAdvancedDiagram = diagram;
+        startupAdvancedActivity = root;
+        Grid.SetRow(diagram, 1);
+        center.Children.Add(diagram);
+        Grid.SetRow(root, 1);
+        root.Visibility = Visibility.Collapsed;
+        center.Children.Add(root);
+        void ShowActivity(bool activity)
+        {
+            diagram.Visibility = activity ? Visibility.Collapsed : Visibility.Visible;
+            root.Visibility = activity ? Visibility.Visible : Visibility.Collapsed;
+            startupAdvancedSource.Visibility = activity ? Visibility.Collapsed : Visibility.Visible;
+        }
+        diagramButton.Click += (_, _) => ShowActivity(false);
+        activityButton.Click += (_, _) => ShowActivity(true);
+        startupAdvancedSource.SelectionChanged += (_, _) =>
+        {
+            if (!startupAdvancedSourceUpdating) RenderStartupAdvancedDiagram();
+        };
+        Border Surface(UIElement child) => new() { Child = child, BorderThickness = new Thickness(1),
+            BorderBrush = (Brush)Application.Current.Resources["GridLineBrush"],
+            Background = (Brush)Application.Current.Resources["PanelBrush"], CornerRadius = new CornerRadius(5) };
+        var phaseSurface = Surface(phasePanel);
+        var centerSurface = Surface(center);
+        var detailSurface = Surface(detailScroll);
+        explorer.Children.Add(phaseSurface);
+        explorer.Children.Add(centerSurface);
+        explorer.Children.Add(detailSurface);
+        void Arrange()
+        {
+            var wide = explorer.ActualWidth >= 1050;
+            startupAdvancedCompact = !wide;
+            if (explorer.ColumnDefinitions.Count == (wide ? 3 : 1)) return;
+            explorer.ColumnDefinitions.Clear();
+            if (wide)
+            {
+                explorer.ColumnDefinitions.Add(new() { Width = new GridLength(210) });
+                explorer.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+                explorer.ColumnDefinitions.Add(new() { Width = new GridLength(260) });
+                Grid.SetColumn(phaseSurface, 0); Grid.SetColumn(centerSurface, 1); Grid.SetColumn(detailSurface, 2);
+            }
+            else
+            {
+                explorer.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+                Grid.SetColumn(centerSurface, 0);
+            }
+            phaseSurface.Visibility = detailSurface.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
+        }
+        explorer.SizeChanged += (_, _) => Arrange();
+        Arrange();
+        return explorer;
+    }
+
+    private void RenderStartupAdvanced(StartupBootRecord? boot, StartupCaptureResult? capture)
+    {
+        startupAdvancedPhaseList.Children.Clear();
+        if (startupAdvancedSourceRunId != SelectedStartup?.Id)
+        {
+            startupAdvancedSourceRunId = SelectedStartup?.Id;
+            startupAdvancedSourceUpdating = true;
+            startupAdvancedSource.SelectedIndex = capture?.BootPhases.Length > 0 ? 0 : 1;
+            startupAdvancedSourceUpdating = false;
+        }
+        if (capture?.BootPhases.Length > 0)
+        {
+            startupAdvancedPhaseList.Children.Add(StartupCaption("Recorded phases · trace time"));
+            foreach (var phase in capture.BootPhases)
+            {
+                var button = StartupButton($"{phase.Name} · {StartupPhaseLength(phase)}", "StartupAdvancedPhase",
+                    (_, _) => SelectAdvancedPhase(phase));
+                button.HorizontalAlignment = HorizontalAlignment.Stretch;
+                ToolTipService.SetToolTip(button, StartupPhaseSummary(phase));
+                startupAdvancedPhaseList.Children.Add(button);
+            }
+        }
+        else
+            startupAdvancedPhaseList.Children.Add(StartupCaption("No recorded phases. Windows reports are available under Boot phases."));
+        if (boot?.Diagnostics.Length > 0)
+        {
+            startupAdvancedPhaseList.Children.Add(StartupCaption($"Windows-reported items · {boot.Diagnostics.Length:N0}"));
+            foreach (var diagnostic in boot.Diagnostics.Take(20))
+            {
+                var button = StartupButton(diagnostic.FriendlyName, "StartupAdvancedDiagnostic", (_, _) =>
+                {
+                    startupAdvancedSelectedPhase = null;
+                    startupAdvancedOpenPhase.Visibility = Visibility.Collapsed;
+                    startupAdvancedDetail.Text = StartupDiagnosticDetails(diagnostic);
+                    if (startupAdvancedCompact) _ = ShowDefenderDetailsAsync(diagnostic.FriendlyName, startupAdvancedDetail.Text);
+                });
+                button.HorizontalAlignment = HorizontalAlignment.Stretch;
+                startupAdvancedPhaseList.Children.Add(button);
+            }
+        }
+        else startupAdvancedPhaseList.Children.Add(StartupCaption(boot is null
+            ? "Windows startup report unavailable."
+            : "No Windows-flagged items in the available report."));
+        startupAdvancedSelectedPhase = null;
+        startupAdvancedOpenPhase.Visibility = Visibility.Collapsed;
+        startupAdvancedDetail.Text = "Select a phase or event.";
+        RenderStartupAdvancedDiagram();
+    }
+
+    private void SelectAdvancedPhase(StartupBootPhase phase)
+    {
+        startupAdvancedSelectedPhase = phase;
+        startupAdvancedOpenPhase.Visibility = Visibility.Visible;
+        startupAdvancedDetail.Text = StartupPhaseDetail(phase);
+        if (startupAdvancedCompact) FocusStartupPhase(phase);
+    }
+
+    private void RenderStartupAdvancedDiagram()
+    {
+        if (startupAdvancedDiagramRows is null) return;
+        startupAdvancedDiagramRows.Children.Clear();
+        var run = SelectedStartup;
+        var recorded = startupAdvancedSource.SelectedIndex == 0;
+        var capture = run?.Capture;
+        var boot = run?.Boot;
+        var phases = recorded ? capture?.BootPhases ?? [] : [];
+        var windows = recorded ? [] : boot?.Timeline ?? [];
+        var duration = recorded ? capture?.DurationSeconds : boot?.BootMilliseconds / 1000;
+        startupAdvancedDiagramSummary.Text = recorded ? "Recorded trace time" : "Windows event 100";
+        ToolTipService.SetToolTip(startupAdvancedDiagramSummary, recorded
+            ? "Gaps are unmeasured; the phase end may be estimated or open."
+            : "Intervals can overlap and do not include firmware or app readiness.");
+        if (duration is not > 0 || !double.IsFinite(duration.Value) || phases.Length + windows.Length == 0)
+        {
+            startupAdvancedDiagramRows.Children.Add(StartupCaption(recorded
+                ? "No recorded phase diagram for this startup."
+                : "This Windows report does not include usable phase offsets."));
+            return;
+        }
+        var axis = new Grid { ColumnSpacing = 8 };
+        axis.ColumnDefinitions.Add(new() { Width = new GridLength(170) });
+        axis.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        axis.ColumnDefinitions.Add(new() { Width = new GridLength(65) });
+        var ticks = new Grid();
+        for (var index = 0; index < 4; index++)
+            ticks.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        for (var index = 0; index < 5; index++)
+        {
+            var tick = StartupCaption($"{duration.Value * index / 4:0.#} s");
+            tick.HorizontalAlignment = index == 4 ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+            Grid.SetColumn(tick, Math.Min(index, 3));
+            ticks.Children.Add(tick);
+        }
+        Grid.SetColumn(ticks, 1);
+        axis.Children.Add(ticks);
+        startupAdvancedDiagramRows.Children.Add(axis);
+        void Lane(string name, double start, double end, string shownDuration, Color color, string detail, Action selected)
+        {
+            if (!double.IsFinite(start) || !double.IsFinite(end) || end <= start) return;
+            var first = Math.Clamp(start / duration.Value, 0, 1);
+            var last = Math.Clamp(end / duration.Value, first, 1);
+            if (last <= first) return;
+            var row = new Grid { ColumnSpacing = 8, MinHeight = 28 };
+            row.ColumnDefinitions.Add(new() { Width = new GridLength(170) });
+            row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new() { Width = new GridLength(65) });
+            var label = StartupText(name, size: 11);
+            label.TextWrapping = TextWrapping.NoWrap;
+            label.TextTrimming = TextTrimming.CharacterEllipsis;
+            label.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(label);
+            var lane = new Grid { Height = 14, VerticalAlignment = VerticalAlignment.Center };
+            lane.ColumnDefinitions.Add(new() { Width = new GridLength(first, GridUnitType.Star) });
+            lane.ColumnDefinitions.Add(new() { Width = new GridLength(Math.Max(0.0001, last - first), GridUnitType.Star) });
+            lane.ColumnDefinitions.Add(new() { Width = new GridLength(1 - last, GridUnitType.Star) });
+            var bar = new Border { Background = ThemePalette.Brush(color), CornerRadius = new CornerRadius(2) };
+            Grid.SetColumn(bar, 1);
+            lane.Children.Add(bar);
+            Grid.SetColumn(lane, 1);
+            row.Children.Add(lane);
+            var value = StartupCaption(shownDuration);
+            Grid.SetColumn(value, 2);
+            row.Children.Add(value);
+            var button = new Button { Content = row, Style = (Style)Application.Current.Resources["TabButtonStyle"],
+                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+            ToolTipService.SetToolTip(button, detail);
+            button.Click += (_, _) => selected();
+            startupAdvancedDiagramRows.Children.Add(button);
+        }
+        foreach (var phase in phases)
+            Lane(phase.Name, phase.StartSeconds, phase.EndSeconds, StartupPhaseLength(phase), StartupPhaseColor(phase.Key),
+                StartupPhaseSummary(phase), () => SelectAdvancedPhase(phase));
+        foreach (var segment in windows)
+            Lane(segment.Name, segment.StartMilliseconds / 1000, (segment.StartMilliseconds + segment.DurationMilliseconds) / 1000,
+                StartupDuration(segment.DurationMilliseconds), StartupAccent,
+                $"{segment.Name}: Windows-reported duration {StartupDuration(segment.DurationMilliseconds)}.",
+                () =>
+                {
+                    startupAdvancedSelectedPhase = null;
+                    startupAdvancedOpenPhase.Visibility = Visibility.Collapsed;
+                    startupAdvancedDetail.Text = $"{segment.Name}\nWindows event 100\nStart {StartupDuration(segment.StartMilliseconds)}\n" +
+                        $"Duration {StartupDuration(segment.DurationMilliseconds)}\n\nIntervals may overlap; this is not app readiness.";
+                    if (startupAdvancedCompact) _ = ShowDefenderDetailsAsync(segment.Name, startupAdvancedDetail.Text);
+                });
     }
 
     private FrameworkElement BuildStartupPhaseFocusOverview()
@@ -302,6 +565,10 @@ public sealed partial class MainWindow
             startupInspectedPhaseStep = null;
         }
         startupFocusedPhaseKey = phase.Key;
+        startupAdvancedDetail.Text = StartupPhaseDetail(phase);
+        startupAdvancedDiagram.Visibility = Visibility.Collapsed;
+        startupAdvancedActivity.Visibility = Visibility.Visible;
+        startupAdvancedSource.Visibility = Visibility.Collapsed;
         startupViewIndex = 4;
         SelectStartupView();
         RenderSharedStartupTimeline();
@@ -312,6 +579,7 @@ public sealed partial class MainWindow
     private void ClearStartupPhaseFocus()
     {
         startupFocusedPhaseKey = null;
+        startupAdvancedDetail.Text = "Select a phase or event.";
         startupInspectedPhaseStep = null;
         RenderSharedStartupTimeline();
         startupTimelineChart.ChangeView(null, 0, null, true);
@@ -457,9 +725,8 @@ public sealed partial class MainWindow
         startupTimelineProcessRow.Height = focused ? new GridLength(0) : new GridLength(2, GridUnitType.Star);
         if (capture is null || capture.DurationSeconds is not > 0)
         {
-            startupSharedSummary.Text = "No process recording for this boot. See Boot phases for Windows-reported measurements.";
-            startupSharedCoverage.Text = "Record another startup to collect process timing and resource costs.";
-            startupSharedCoverage.Visibility = Visibility.Visible;
+            startupSharedSummary.Text = "No process recording for this boot.";
+            startupSharedCoverage.Visibility = Visibility.Collapsed;
             startupSharedLegend.Visibility = Visibility.Collapsed;
             startupTimelinePrevious.IsEnabled = startupTimelineNext.IsEnabled = startupTimelineSignIn.IsEnabled = false;
             startupTimelineAllGroups.Visibility = Visibility.Collapsed;
@@ -469,7 +736,6 @@ public sealed partial class MainWindow
             return;
         }
         var full = StartupTimeline.Range(capture, 0, capture.DurationSeconds.Value);
-        startupSharedLegend.Visibility = Visibility.Visible;
         startupTimelineSignIn.IsEnabled = capture.LogonOffsetSeconds is not null;
         startupTimelineAllGroups.Visibility = startupTimelineFocus is null ? Visibility.Collapsed : Visibility.Visible;
         var domain = focusedPhase is null ? startupTimelineDomain ?? full : new StartupTimeRange(focusedPhase.StartSeconds, focusedPhase.EndSeconds);
@@ -581,11 +847,11 @@ public sealed partial class MainWindow
             var coverage = capture.EventsLost > 0 || capture.EvidenceTruncated ||
                 capture.Warnings.Any(warning => warning.StartsWith("Boot-step evidence reached", StringComparison.Ordinal))
                 ? " Evidence may be incomplete." : "";
-            startupPhaseFocusSummary.Text = $"{phase.Name}: +{phase.StartSeconds:0.000} to +{phase.EndSeconds:0.000} s. " +
-                $"Showing {Math.Min(previewCount, timed.Length)} of {timed.Length:N0} timed non-Explorer steps. " +
-                "Bars show overlapping spans within this phase; dots are timestamps." +
-                (phase.UserWait ? " Sign-in wait is not a Windows delay." : "") +
+            startupPhaseFocusSummary.Text = $"{phase.Name}: +{phase.StartSeconds:0.000} to +{phase.EndSeconds:0.000} s · " +
+                $"{Math.Min(previewCount, timed.Length)} of {timed.Length:N0} timed non-Explorer steps." +
                 (phase.OpenEnded ? " Phase end not recorded." : phase.EndEstimated ? " Phase end estimated." : "") + coverage;
+            ToolTipService.SetToolTip(startupPhaseFocusSummary, "Bars show overlapping spans; dots are timestamps." +
+                (phase.UserWait ? " Sign-in wait is not a Windows delay." : ""));
 
             void Dot(double offset, string detail, Color color, double size = 6)
             {
@@ -725,8 +991,8 @@ public sealed partial class MainWindow
             7 => capture.HardFaultEvidencePresent,
             _ => capture.Processes.Any(process => process.Activity.Length > 0)
         };
-        startupSharedLegend.Text = "Thin line = process lifetime. " +
-            (metricRecorded ? "Brighter blocks = more activity within that app. Drag time to select; click an app to filter." : $"{startupSharedMetric.SelectedItem} wasn't recorded; lifetimes only.");
+        startupSharedLegend.Text = metricRecorded ? "" : $"{startupSharedMetric.SelectedItem} unavailable · lifetimes only";
+        startupSharedLegend.Visibility = metricRecorded ? Visibility.Collapsed : Visibility.Visible;
         foreach (var group in groups.Skip(startupTimelinePage * 12).Take(12))
         {
             var processes = group.ToArray();

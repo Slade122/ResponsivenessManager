@@ -18,6 +18,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\ResponsivenessManager.Core\ResponsivenessManager.Core.csproj" />
     <Compile Include="..\..\src\ResponsivenessManager\Services\AppSettings.cs" Link="AppSettings.cs" />
+    <Compile Include="..\..\src\ResponsivenessManager\Services\StartupSummary.cs" Link="StartupSummary.cs" />
     <Compile Include="..\..\src\ResponsivenessManager\Services\ThemePalette.Settings.cs" Link="ThemePalette.Settings.cs" />
   </ItemGroup>
 

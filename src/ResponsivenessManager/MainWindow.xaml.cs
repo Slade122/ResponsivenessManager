@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using ResponsivenessManager.Core;
 using ResponsivenessManager.Core.Analysis;
 using ResponsivenessManager.Core.Collectors;
@@ -485,6 +486,11 @@ public sealed partial class MainWindow : Window
         foreach (var row in snapshot.Processes)
             impacts[row.ProcessId] = ResponsivenessImpact.For(row, observedStalls, snapshot.Time);
         var displayRows = targetCurrent ? snapshot.Processes : snapshot.Processes.Select(row => row with { IsTarget = false });
+        if (ProcessTreeToggle.IsChecked == true)
+        {
+            ApplyProcessTree(displayRows.ToArray(), filter, showAll, pinned);
+            return;
+        }
         var rows = Sort(displayRows.Where(row => filter.Length > 0 ? MatchesFilter(row, filter) :
             showAll || IsInteresting(row) || impacts[row.ProcessId].Score >= ResponsivenessImpact.DisplayFloor));
 
@@ -536,7 +542,8 @@ public sealed partial class MainWindow : Window
         row.DiskLatencyMs is not null || row.DiskReadRateMBps + row.DiskWriteRateMBps >= 0.05 || row.UiResponseMs is not null || row.GpuPercent >= 0.5 ||
         row.NetworkReceiveRateMbps >= 0.01 || row.NetworkSendRateMbps >= 0.01;
 
-    private List<ProcessRow> Sort(IEnumerable<ProcessRow> rows)
+    private List<ProcessRow> Sort(IEnumerable<ProcessRow> rows, IReadOnlyDictionary<int, ProcessTreeTotals>? totals = null,
+        IReadOnlySet<int>? groups = null)
     {
         Func<ProcessRow, double> key = sortColumn switch
         {
@@ -564,11 +571,29 @@ public sealed partial class MainWindow : Window
             _ => row => row.CpuPercent,
         };
 
+        if (totals is not null)
+            key = sortColumn switch
+            {
+                "Memory" => row => totals[row.ProcessId].WorkingSetBytes,
+                "Private" => row => totals[row.ProcessId].PrivateBytes,
+                "Read" => row => totals[row.ProcessId].ReadMBps ?? -1,
+                "Write" => row => totals[row.ProcessId].WriteMBps ?? -1,
+                "Down" => row => totals[row.ProcessId].ReceiveMbps ?? -1,
+                "Up" => row => totals[row.ProcessId].SendMbps ?? -1,
+                "Cpu" => row => totals[row.ProcessId].CpuPercent,
+                _ => key,
+            };
+
         if (sortColumn.StartsWith("GpuMemory:", StringComparison.Ordinal))
         {
             var id = sortColumn["GpuMemory:".Length..];
             ulong? luid = ulong.TryParse(id, out var parsed) ? parsed : null;
             key = row => row.GpuMemoryAllocations.FirstOrDefault(memory => memory.AdapterLuid == luid)?.DedicatedBytes ?? -1;
+        }
+        if (groups is not null && sortColumn is not ("Name" or "Cpu" or "Memory" or "Private" or "Read" or "Write" or "Down" or "Up"))
+        {
+            var processKey = key;
+            key = row => groups.Contains(row.ProcessId) ? -1 : processKey(row);
         }
         var ordered = rows.OrderByDescending(row => row.IsTarget);
         ordered = sortColumn == "Name"
@@ -672,7 +697,11 @@ public sealed partial class MainWindow : Window
 
     private void ProcessList_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        if ((e.OriginalSource as FrameworkElement)?.DataContext is ProcessItem item)
+        for (var element = e.OriginalSource as DependencyObject; element is not null && element != ProcessList;
+             element = VisualTreeHelper.GetParent(element))
+            if (element is Button) return;
+
+        if ((e.OriginalSource as FrameworkElement)?.DataContext is ProcessItem { Row: not null } item)
         {
             Pin(item);
         }
@@ -850,6 +879,7 @@ public sealed partial class MainWindow : Window
         {
             RecordingReadings.Children.Clear();
             RecordingEvidence.Visibility = Visibility.Collapsed;
+            ToolTipService.SetToolTip(ComparisonTable, null);
             return;
         }
 
@@ -882,14 +912,9 @@ public sealed partial class MainWindow : Window
             capture.Children.Add(actions);
             RecordingReadings.Children.Add(Controls.ActivityReadings.Row(capture, evidence));
         }
-        if (selected.Count == 2)
-        {
-            RecordingReadings.Children.Add(new TextBlock
-            {
-                Text = "Descriptive differences only. Workload, sampling coverage and normal variation can differ; colors do not establish a tuning benefit.",
-                TextWrapping = TextWrapping.Wrap, Foreground = HeatBrushes.Label, FontSize = Services.Ui.FontSize(12)
-            });
-        }
+        ToolTipService.SetToolTip(ComparisonTable, selected.Count == 2
+            ? "Descriptive differences only. Workload, sampling coverage and normal variation can differ; colors do not establish a tuning benefit."
+            : null);
     }
 
     private async Task ExportRecordingAsync(RecordingItem item)

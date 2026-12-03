@@ -16,15 +16,33 @@ namespace ResponsivenessManager;
 public sealed partial class MainWindow
 {
     private static readonly Color StartupAccent = ThemePalette.SeriesCyan4;
-    private readonly List<(TextBlock Text, Border Background, FrameworkElement View)> startupViews = [];
+    private readonly List<FrameworkElement> startupViews = [];
+    private readonly Dictionary<int, NavigationButton> startupNavigation = [];
     private DataTable startupPhases = null!, startupApps = null!, startupHistory = null!, startupComparison = null!;
     private TextBox startupPhaseSearch = null!, startupAppSearch = null!, startupHistorySearch = null!;
     private TextBlock startupPhaseSummary = null!, startupAppSummary = null!, startupHistorySummary = null!;
-    private TextBlock startupHeading = null!, startupRecordingText = null!, startupCoverage = null!, startupOrigin = null!,
+    private TextBlock startupTitle = null!, startupRecordingText = null!, startupCoverage = null!, startupOrigin = null!,
         startupMainPath = null!, startupPostBoot = null!, startupSignInWait = null!, startupSettled = null!,
         startupPhaseBarText = null!, startupPhaseHeading = null!, startupTimelineAxis = null!, startupGraphAxis = null!, startupLifetimeText = null!, startupBaseline = null!,
         startupActivitySummary = null!, startupLastLaunch = null!, startupLastActivity = null!, startupUnclosed = null!,
         startupComparisonSummary = null!;
+    private TextBlock startupOverviewTime = null!, startupOverviewComparison = null!,
+        startupOverviewFindings = null!, startupOverviewCoverage = null!, startupOverviewTimelineDescription = null!,
+        startupOverviewSignInWait = null!;
+    private Grid startupOverviewTimelineBar = null!, startupOverviewTimelineAxis = null!;
+    private Controls.WrapPanel startupOverviewTimelineStages = null!;
+    private StackPanel startupOverviewFlaggedList = null!, startupOverviewProcesses = null!;
+    private TextBlock startupOverviewRecordingSummary = null!, startupOverviewProcessesDescription = null!;
+    private Button startupOverviewReportsAction = null!, startupOverviewAppsAction = null!, startupOverviewProcessesAction = null!,
+        startupAppsClearFocus = null!;
+    private StackPanel startupRecordingPanel = null!;
+    private TextBlock startupHistorySelected = null!, startupHistoryPrevious = null!,
+        startupHistoryDifference = null!;
+    private readonly ProgressBar[] startupHistoryBars = new ProgressBar[6];
+    private readonly TextBlock[] startupHistoryBarValues = new TextBlock[6];
+    private ComboBox startupHistoryReference = null!;
+    private bool startupHistoryReferenceUpdating;
+    private string? startupHistoryReferenceId, startupAppScopeRunId;
     private StackPanel startupPhaseList = null!, startupWindowsPanel = null!;
     private ToggleButton startupWindowsToggle = null!;
     private Border startupPhaseTail = null!;
@@ -48,28 +66,57 @@ public sealed partial class MainWindow
     private sealed record StartupPhaseRow(string Id, string Name, double? Milliseconds, double? DegradationMilliseconds, string Scope, string Detail);
     private sealed record StartupAppRow(string Id, string Name, string Source, double? Launch, double? Cpu,
         long? Read, long? Write, long? DiskRequests, double? LongestDiskService, string Observation, string Detail,
-        string Trigger = "Unproven");
+        string Trigger = "Unproven", long? Memory = null, StartupProcessObservation? Process = null,
+        StartupActivityGroup? Group = null);
+
+    private void BuildStartupNavigation()
+    {
+        foreach (var (index, label) in new[] { (5, "Overview"), (1, "Startup apps"), (2, "History"), (4, "Advanced") })
+        {
+            var item = CreateNavigationButton(label, StartupAccent, "StartupNavigation" + index, () =>
+            {
+                startupViewIndex = index;
+                SelectStartupView();
+                SelectTab(StartupTab);
+            });
+            item.Button.Margin = new Thickness(12, 0, 0, 0);
+            item.Button.Visibility = Visibility.Collapsed;
+            startupNavigation.Add(index, item);
+            TabStrip.Children.Add(item.Button);
+        }
+    }
+
+    private void UpdateStartupNavigation()
+    {
+        foreach (var (index, item) in startupNavigation)
+        {
+            item.Button.Visibility = currentTab == StartupTab ? Visibility.Visible : Visibility.Collapsed;
+            SetNavigationSelected(item, currentTab == StartupTab &&
+                (index == startupViewIndex || index == 2 && startupViewIndex == 3 || index == 4 && startupViewIndex == 0));
+        }
+    }
 
     private void BuildStartup()
     {
-        startupViewIndex = Math.Clamp(settings.StartupView, 0, 4);
-        for (var index = 0; index < 4; index++) StartupView.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        startupViewIndex = settings.StartupResultsView is >= 0 and <= 5 ? settings.StartupResultsView : 5;
+        StartupView.RowDefinitions.Add(new() { Height = GridLength.Auto });
         StartupView.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
         var header = new Grid { Padding = new Thickness(12, 8, 12, 8), ColumnSpacing = 12 };
         header.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         var heading = new StackPanel { Spacing = 3 };
-        var title = StartupText("Startup", "StartupTitle", 20);
-        title.FontWeight = FontWeights.SemiBold;
-        heading.Children.Add(title);
-        startupHeading = StartupCaption("Reading boot history...", "StartupHeading");
-        heading.Children.Add(startupHeading);
+        startupTitle = StartupText("Startup Overview", "StartupTitle", 24);
+        startupTitle.FontWeight = FontWeights.SemiBold;
+        heading.Children.Add(startupTitle);
         header.Children.Add(heading);
+        var headerActions = new Controls.WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 4,
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(headerActions, 1);
+        header.Children.Add(headerActions);
         startupRefreshButton = StartupButton("Refresh", "StartupRefresh", async (_, _) => await RefreshStartupAsync());
-        Grid.SetColumn(startupRefreshButton, 1);
-        header.Children.Add(startupRefreshButton);
         StartupView.Children.Add(header);
-        var captureBar = new Controls.WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 6, Margin = new Thickness(12, 0, 12, 6) };
+        startupRecordingPanel = new StackPanel { Spacing = 8 };
+        var captureBar = new Controls.WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 6 };
         startupRecordButton = StartupButton("Record next startup", "StartupRecord", async (_, _) => await ArmStartupAsync());
         startupCancelButton = StartupButton("Cancel recording", "StartupCancel", async (_, _) => await CancelStartupAsync());
         startupRecordButton.IsEnabled = startupCancelButton.IsEnabled = false;
@@ -94,18 +141,13 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(startupDetailedWaits, "StartupDetailedWaits");
         ToolTipService.SetToolTip(startupDetailedWaits, "Adds scheduler waits; higher overhead and file growth may shorten coverage.");
         recordingOptions.Children.Add(startupDetailedWaits);
-        recordingOptions.Children.Add(StartupCaption("Memory and shell response are included automatically. Detailed waits add recording overhead. No automatic reboot."));
         startupRecordingOptions = StartupButton("Recording options", "StartupRecordingOptions");
         startupRecordingOptions.Flyout = new Flyout { Content = recordingOptions };
         captureBar.Children.Add(startupRecordingOptions);
         captureBar.Children.Add(startupRecordingText);
-        Grid.SetRow(captureBar, 1);
-        StartupView.Children.Add(captureBar);
-        var selection = new Grid { ColumnSpacing = 8, Margin = new Thickness(12, 0, 12, 4) };
-        selection.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        selection.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        startupRecordingPanel.Children.Add(captureBar);
         startupRunPicker = StartupCombo();
-        startupRunPicker.HorizontalAlignment = HorizontalAlignment.Stretch;
+        startupRunPicker.Width = 280;
         startupRunPicker.PlaceholderText = "No recorded boots";
         AutomationProperties.SetAutomationId(startupRunPicker, "StartupRun");
         AutomationProperties.SetName(startupRunPicker, "Selected startup");
@@ -127,54 +169,186 @@ public sealed partial class MainWindow
                 ApplyStartupSelection();
             }
         };
-        selection.Children.Add(startupRunPicker);
-        var details = StartupButton("Measurement details", "StartupDetails", async (_, _) =>
-            await ShowDefenderDetailsAsync("Startup measurements", StartupMeasurementDetails()));
-        Grid.SetColumn(details, 1);
-        selection.Children.Add(details);
-        Grid.SetRow(selection, 2);
-        StartupView.Children.Add(selection);
-        var strip = new Controls.WrapPanel { HorizontalSpacing = 2, VerticalSpacing = 2, Margin = new Thickness(10, 4, 10, 4) };
-        Grid.SetRow(strip, 3);
-        StartupView.Children.Add(strip);
+        headerActions.Children.Add(startupRunPicker);
+        headerActions.Children.Add(startupRefreshButton);
         var views = new (string Name, FrameworkElement View)[]
         {
             ("Boot phases", BuildStartupTimeline()),
-            ("Apps", BuildStartupApps()),
+            ("Startup apps", BuildStartupApps()),
             ("History", BuildStartupHistory()),
-            ("Compare boots", BuildStartupComparison()),
+            ("Compare", BuildStartupComparison()),
             ("Timeline", BuildSharedStartupTimeline()),
+            ("Overview", BuildStartupOverview()),
         };
-        foreach (var (name, view) in views)
+        foreach (var (_, view) in views)
         {
-            var text = MemoryText(name, 12);
-            var background = new Border { CornerRadius = new CornerRadius(4), Padding = new Thickness(10, 4, 10, 4), Child = text };
-            Grid.SetRow(view, 4);
+            Grid.SetRow(view, 1);
             StartupView.Children.Add(view);
-            startupViews.Add((text, background, view));
+            startupViews.Add(view);
         }
-        foreach (var index in new[] { 4, 0, 1, 3, 2 })
+        var detailsMenu = new MenuFlyout();
+        foreach (var index in new[] { 0, 4 })
         {
-            var button = new Button { Content = startupViews[index].Background, Style = (Style)Application.Current.Resources["TabButtonStyle"] };
-            AutomationProperties.SetName(button, "Startup " + views[index].Name);
-            button.Click += (_, _) => { startupViewIndex = index; SelectStartupView(); };
-            strip.Children.Add(button);
+            var item = new MenuFlyoutItem { Text = views[index].Name };
+            item.Click += (_, _) => { startupViewIndex = index; SelectStartupView(); };
+            detailsMenu.Items.Add(item);
         }
-        StartupView.SizeChanged += (_, _) => startupRecordingText.MaxWidth = Math.Max(180, StartupView.ActualWidth - 36);
+        var measurements = new MenuFlyoutItem { Text = "Measurement details" };
+        measurements.Click += async (_, _) => await ShowDefenderDetailsAsync("Startup measurements", StartupMeasurementDetails());
+        detailsMenu.Items.Add(measurements);
+        var advancedOptions = StartupButton("Options", "StartupAdvancedOptions");
+        advancedOptions.Flyout = detailsMenu;
+        headerActions.Children.Add(advancedOptions);
+        StartupView.SizeChanged += (_, _) =>
+        {
+            startupRecordingText.MaxWidth = Math.Max(180, StartupView.ActualWidth - 36);
+            startupRunPicker.Width = Math.Clamp(StartupView.ActualWidth * 0.26, 140, 280);
+        };
         SelectStartupView();
     }
 
     private void SelectStartupView()
     {
-        settings.StartupView = startupViewIndex;
-        for (var index = 0; index < startupViews.Count; index++)
+        settings.StartupResultsView = startupViewIndex;
+        UpdateStartupNavigation();
+        startupTitle.Text = startupViewIndex switch
         {
-            var item = startupViews[index];
-            var selected = index == startupViewIndex;
-            item.View.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
-            item.Text.Foreground = selected ? HeatBrushes.Neutral : HeatBrushes.Label;
-            item.Background.Background = selected ? (Brush)Application.Current.Resources["FrozenSelectionBrush"] : null;
+            1 => "Startup apps", 2 or 3 => "History and compare", 0 or 4 => "Advanced startup analysis",
+            _ => "Startup Overview"
+        };
+        for (var index = 0; index < startupViews.Count; index++)
+            startupViews[index].Visibility = index == startupViewIndex ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private FrameworkElement BuildStartupOverview()
+    {
+        var content = new Grid { ColumnSpacing = 10, RowSpacing = 10, Padding = new Thickness(12, 8, 12, 16),
+            VerticalAlignment = VerticalAlignment.Top };
+        Border Panel(UIElement child) => new()
+        {
+            Style = (Style)Application.Current.Resources["ActivityReadingsSurfaceStyle"], Child = child,
+            VerticalAlignment = VerticalAlignment.Top, Padding = new Thickness(14)
+        };
+        var left = new StackPanel { Spacing = 12 };
+        var center = new StackPanel { Spacing = 12 };
+        var right = new StackPanel { Spacing = 10 };
+        var leftPanel = Panel(left);
+        var centerPanel = Panel(center);
+        var rightPanel = Panel(right);
+        content.Children.Add(leftPanel);
+        content.Children.Add(centerPanel);
+        content.Children.Add(rightPanel);
+        void Arrange()
+        {
+            var wide = content.ActualWidth >= 850;
+            if (content.ColumnDefinitions.Count == (wide ? 3 : 1)) return;
+            content.ColumnDefinitions.Clear();
+            content.RowDefinitions.Clear();
+            if (wide)
+            {
+                content.ColumnDefinitions.Add(new() { Width = new GridLength(200) });
+                content.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+                content.ColumnDefinitions.Add(new() { Width = new GridLength(300) });
+                content.RowDefinitions.Add(new() { Height = GridLength.Auto });
+                Grid.SetRow(leftPanel, 0); Grid.SetColumn(leftPanel, 0);
+                Grid.SetRow(centerPanel, 0); Grid.SetColumn(centerPanel, 1);
+                Grid.SetRow(rightPanel, 0); Grid.SetColumn(rightPanel, 2);
+            }
+            else
+            {
+                content.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+                for (var index = 0; index < 3; index++) content.RowDefinitions.Add(new() { Height = GridLength.Auto });
+                Grid.SetRow(leftPanel, 0); Grid.SetColumn(leftPanel, 0);
+                Grid.SetRow(centerPanel, 1); Grid.SetColumn(centerPanel, 0);
+                Grid.SetRow(rightPanel, 2); Grid.SetColumn(rightPanel, 0);
+            }
         }
+        content.SizeChanged += (_, _) => Arrange();
+        Arrange();
+        void Heading(Panel host, string title, string? id = null)
+        {
+            var heading = StartupText(title, id, 14);
+            heading.FontWeight = FontWeights.SemiBold;
+            host.Children.Add(heading);
+        }
+        Heading(left, "Windows startup", "StartupOverviewTitle");
+        startupOverviewTime = StartupText("Unavailable", "StartupOverviewTime", 26);
+        startupOverviewTime.FontWeight = FontWeights.SemiBold;
+        startupOverviewTime.Foreground = ThemePalette.Brush(StartupAccent);
+        left.Children.Add(startupOverviewTime);
+        left.Children.Add(new Border { Height = 1, Background = (Brush)Application.Current.Resources["GridLineBrush"], Margin = new Thickness(0, 4, 0, 4) });
+        Heading(left, "Recent comparison");
+        startupOverviewComparison = StartupText("", "StartupOverviewComparison", 12);
+        left.Children.Add(startupOverviewComparison);
+        left.Children.Add(new Border { Height = 1, Background = (Brush)Application.Current.Resources["GridLineBrush"], Margin = new Thickness(0, 4, 0, 4) });
+        Heading(left, "Evidence available");
+        startupOverviewCoverage = StartupCaption("", "StartupOverviewCoverage");
+        left.Children.Add(startupOverviewCoverage);
+        Heading(right, "What Windows flagged");
+        startupOverviewFindings = StartupText("", "StartupOverviewFindings", 13);
+        right.Children.Add(startupOverviewFindings);
+        startupOverviewFlaggedList = new StackPanel { Spacing = 3 };
+        right.Children.Add(startupOverviewFlaggedList);
+        var findingsActions = new Controls.WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 6 };
+        startupOverviewReportsAction = StartupButton("See Windows reports", "StartupOverviewWindowsReports", (_, _) =>
+        {
+            startupViewIndex = 0;
+            startupWindowsToggle.IsChecked = true;
+            SelectStartupView();
+        });
+        findingsActions.Children.Add(startupOverviewReportsAction);
+        startupOverviewAppsAction = StartupButton("Inspect observed apps", "StartupOverviewObservedApps", (_, _) =>
+        {
+            ClearStartupAppFilters();
+            startupViewIndex = 1;
+            startupAppScope.SelectedIndex = 0;
+            ApplyStartupApps();
+            SelectStartupView();
+        });
+        findingsActions.Children.Add(startupOverviewAppsAction);
+        right.Children.Add(findingsActions);
+        var timelineHeading = new StackPanel { Spacing = 4 };
+        Heading(timelineHeading, "Startup timeline");
+        startupOverviewTimelineDescription = StartupCaption("", "StartupOverviewTimelineDescription");
+        timelineHeading.Children.Add(startupOverviewTimelineDescription);
+        center.Children.Add(timelineHeading);
+        var timeline = new StackPanel { Spacing = 8 };
+        startupOverviewTimelineBar = new Grid { Height = 18, ColumnSpacing = 1 };
+        AutomationProperties.SetAutomationId(startupOverviewTimelineBar, "StartupOverviewTimeline");
+        timeline.Children.Add(startupOverviewTimelineBar);
+        startupOverviewTimelineAxis = new Grid();
+        AutomationProperties.SetAutomationId(startupOverviewTimelineAxis, "StartupOverviewTimelineAxis");
+        timeline.Children.Add(startupOverviewTimelineAxis);
+        startupOverviewTimelineStages = new Controls.WrapPanel { HorizontalSpacing = 16, VerticalSpacing = 8 };
+        timeline.Children.Add(startupOverviewTimelineStages);
+        startupOverviewSignInWait = StartupCaption("", "StartupOverviewSignInWait");
+        timeline.Children.Add(startupOverviewSignInWait);
+        center.Children.Add(timeline);
+        center.Children.Add(new Border { Height = 1, Background = (Brush)Application.Current.Resources["GridLineBrush"] });
+        Heading(center, "Recorded activity");
+        startupOverviewRecordingSummary = StartupText("", "StartupOverviewRecordingSummary", 13);
+        center.Children.Add(startupOverviewRecordingSummary);
+        startupOverviewProcessesDescription = StartupCaption("", "StartupOverviewProcessesDescription");
+        center.Children.Add(startupOverviewProcessesDescription);
+        startupOverviewProcesses = new StackPanel { Spacing = 4 };
+        center.Children.Add(startupOverviewProcesses);
+        startupOverviewProcessesAction = StartupButton("Explore recorded processes", "StartupOverviewProcesses", (_, _) =>
+        {
+            ClearStartupAppFilters();
+            startupViewIndex = 1;
+            startupAppScope.SelectedIndex = 1;
+            ApplyStartupApps();
+            SelectStartupView();
+        });
+        center.Children.Add(startupOverviewProcessesAction);
+        var footer = new StackPanel { Spacing = 10 };
+        footer.Children.Add(new Border { Height = 1, Background = (Brush)Application.Current.Resources["GridLineBrush"] });
+        footer.Children.Add(startupRecordingPanel);
+        center.Children.Add(footer);
+        var scroll = new ScrollViewer { Content = content, HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        return scroll;
     }
 
     private FrameworkElement BuildStartupTimeline()
@@ -247,7 +421,6 @@ public sealed partial class MainWindow
         phaseGroup.Children.Add(strip);
         startupPhaseBarText = StartupCaption("", "StartupPhaseBarText");
         phaseGroup.Children.Add(startupPhaseBarText);
-        phaseGroup.Children.Add(StartupCaption("Select a recorded phase to zoom into its boot steps."));
         startupPhaseList = new StackPanel { Spacing = 2 };
         AutomationProperties.SetAutomationId(startupPhaseList, "StartupPhaseList");
         phaseGroup.Children.Add(startupPhaseList);
@@ -259,7 +432,9 @@ public sealed partial class MainWindow
         phaseGroup.Children.Add(settled);
         overview.Children.Add(phaseGroup);
         startupWindowsPanel = new StackPanel { Spacing = 4 };
-        startupWindowsPanel.Children.Add(StartupCaption("Measured by Windows with different boundaries. Don't add these to the recorded phases."));
+        var windowsScope = StartupCaption("Windows-reported · separate measurement");
+        ToolTipService.SetToolTip(windowsScope, "Windows uses different boundaries. Do not add these to the recorded phases.");
+        startupWindowsPanel.Children.Add(windowsScope);
         startupWindowsPanel.Children.Add(metrics);
         startupBootTimelineRows = new Grid { RowSpacing = 2 };
         AutomationProperties.SetAutomationId(startupBootTimelineRows, "StartupBootTimeline");
@@ -337,33 +512,57 @@ public sealed partial class MainWindow
     {
         startupApps = new DataTable("startup.apps", new TableColumn[]
         {
-            TableColumn.Of<StartupAppRow>("App / process", 190, row => row.Name, alignRight: false, maximumFitWidth: 240),
-            TableColumn.Of<StartupAppRow>("Source", 125, row => row.Source, alignRight: false, maximumFitWidth: 130),
-            TableColumn.Of<StartupAppRow>("Trigger", 110, row => row.Trigger, alignRight: false,
-                toolTip: "Recorded task trigger or inherited attribution; other command matches are unverified.", maximumFitWidth: 120),
-            TableColumn.Of<StartupAppRow>("Launch (m:ss)", 110, row => StartupClock(row.Launch), row => row.Launch,
-                toolTip: "Minutes and seconds from trace start, not an app-ready duration. Select a row for precise timing."),
+            TableColumn.Of<StartupAppRow>("App / process", 210, row => row.Name, alignRight: false, maximumFitWidth: 260),
+            TableColumn.Of<StartupAppRow>("What we know", 230, row => row.Observation, alignRight: false),
+            TableColumn.Of<StartupAppRow>("Source", 150, row => row.Source, alignRight: false, maximumFitWidth: 160),
             TableColumn.Of<StartupAppRow>("CPU work", 100, row => StartupDuration(row.Cpu), row => row.Cpu,
-                toolTip: "Sampled CPU cost where available. Never an app's initialization elapsed time."),
-            TableColumn.Of<StartupAppRow>("Disk read", 100, row => row.Read is { } bytes ? Size(bytes) : "--", row => row.Read),
-            TableColumn.Of<StartupAppRow>("Disk write", 100, row => row.Write is { } bytes ? Size(bytes) : "--", row => row.Write),
-            TableColumn.Of<StartupAppRow>("Evidence", ActivityReadings.WideWidth, row => row.Observation, alignRight: false),
-        }, row => ((StartupAppRow)row).Id, 4, true, maximumRows: 10000, singleSelection: true);
-        startupApps.RowTapped += row =>
-        {
-            var item = (StartupAppRow)row;
-            _ = ShowDefenderDetailsAsync(item.Name, item.Detail +
-                $"\n\nDisk requests: {item.DiskRequests?.ToString("N0") ?? "--"}\nLongest disk service: {StartupDiskService(item.LongestDiskService)}");
-        };
+                toolTip: "CPU time, not startup delay or app readiness."),
+            TableColumn.Of<StartupAppRow>("First launch", 130, row => StartupOffset(row.Launch), row => row.Launch,
+                toolTip: "First observed launch from trace start. Not app readiness."),
+            TableColumn.Of<StartupAppRow>("Sampled RAM / process", 160, row => StartupBytes(row.Memory), row => row.Memory,
+                toolTip: "Largest sampled private working set of one process, not app total or an exact peak."),
+            TableColumn.Of<StartupAppRow>("Disk read", 110, row => StartupBytes(row.Read), row => row.Read),
+            TableColumn.Of<StartupAppRow>("Disk write", 110, row => StartupBytes(row.Write), row => row.Write),
+        }, row => ((StartupAppRow)row).Id, 0, false, maximumRows: 10000, singleSelection: true, rowHeight: 36, rowLines: true);
+        startupApps.RowDetails = row => BuildStartupAppDetails((StartupAppRow)row);
         startupApps.RowToolTip = row => ((StartupAppRow)row).Detail;
         startupAppScope = StartupCombo();
         AutomationProperties.SetAutomationId(startupAppScope, "StartupAppScope");
         AutomationProperties.SetName(startupAppScope, "Startup evidence filter");
-        foreach (var name in new[] { "Matched startup processes", "All recorded processes", "Windows-reported slow items", "Configured entries not observed", "Current configuration (not this boot)" })
+        startupAppScope.Header = "Show";
+        foreach (var name in new[] { "Observed startup apps", "All recorded processes", "Windows-flagged items", "Configured at recording, not matched", "Currently configured apps" })
             startupAppScope.Items.Add(name);
         startupAppScope.SelectedIndex = 0;
         startupAppScope.SelectionChanged += (_, _) => { startupActivityFocus = null; startupActivityPage = 0; ApplyStartupApps(); };
         var overview = new StackPanel { Spacing = 8, Padding = new Thickness(12, 0, 12, 0) };
+        var tabs = new Controls.WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 4 };
+        var selectedTab = new ToggleButton { Content = "Selected startup", Style = (Style)Application.Current.Resources["FlatToggleStyle"] };
+        var currentTab = new ToggleButton { Content = "Current configuration", Style = (Style)Application.Current.Resources["FlatToggleStyle"] };
+        tabs.Children.Add(selectedTab);
+        tabs.Children.Add(currentTab);
+        var updatingTabs = false;
+        void UpdateTabs()
+        {
+            updatingTabs = true;
+            selectedTab.IsChecked = startupAppScope.SelectedIndex != 4;
+            currentTab.IsChecked = startupAppScope.SelectedIndex == 4;
+            updatingTabs = false;
+        }
+        selectedTab.Click += (_, _) =>
+        {
+            if (updatingTabs) return;
+            startupAppScope.SelectedIndex = (int)StartupSummary.InitialAppScope(SelectedStartup?.Boot, SelectedStartup?.Capture);
+            UpdateTabs();
+        };
+        currentTab.Click += (_, _) =>
+        {
+            if (updatingTabs) return;
+            startupAppScope.SelectedIndex = 4;
+            UpdateTabs();
+        };
+        startupAppScope.SelectionChanged += (_, _) => UpdateTabs();
+        UpdateTabs();
+        overview.Children.Add(tabs);
         var activityContent = new StackPanel { Spacing = 6 };
         var milestones = new Grid { ColumnSpacing = 16, RowSpacing = 6 };
         void Milestone(string title, string id, string help, out TextBlock value)
@@ -395,8 +594,8 @@ public sealed partial class MainWindow
         startupActivityMetric = StartupCombo();
         AutomationProperties.SetName(startupActivityMetric, "Activity metric");
         AutomationProperties.SetAutomationId(startupActivityMetric, "StartupActivityMetric");
-        foreach (var name in new[] { "Sampled CPU work", "Disk reads", "Disk writes" }) startupActivityMetric.Items.Add(name);
-        startupActivityMetric.SelectedIndex = 0;
+        foreach (var name in new[] { "Sampled CPU work", "Disk reads", "Disk writes", "Process launches", "Sampled private RAM" }) startupActivityMetric.Items.Add(name);
+        startupActivityMetric.SelectedIndex = 3;
         controls.Children.Add(startupActivityMetric);
         startupActivityWindow = StartupCombo();
         AutomationProperties.SetName(startupActivityWindow, "Activity time window");
@@ -455,10 +654,178 @@ public sealed partial class MainWindow
         overview.Children.Add(activityContent);
         var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         tools.Children.Add(startupAppScope);
-        tools.Children.Add(StartupDisclosure("Activity chart", "StartupAppActivity", activityContent));
+        startupAppsClearFocus = StartupButton("Clear app filter", "StartupAppsClearFocus", (_, _) =>
+        {
+            startupTimelineFocus = null;
+            ApplyStartupApps();
+            RenderSharedStartupTimeline();
+        });
+        startupAppsClearFocus.Visibility = Visibility.Collapsed;
+        tools.Children.Add(startupAppsClearFocus);
+        var activityToggle = StartupDisclosure("Activity chart", "StartupAppActivity", activityContent);
+        tools.Children.Add(activityToggle);
         var table = StartupSearchView(startupApps, "StartupApps", "startup apps", ApplyStartupApps,
             out startupAppSearch, out startupAppSummary, tools);
         return DefenderOverviewTable(overview, table);
+    }
+
+    private FrameworkElement BuildStartupAppDetails(StartupAppRow item)
+    {
+        var content = new StackPanel { Spacing = 8, Padding = new Thickness(12) };
+        var title = StartupText(item.Name, size: 15);
+        title.FontWeight = FontWeights.SemiBold;
+        content.Children.Add(title);
+        content.Children.Add(StartupCaption(item.Observation + " · " + item.Source));
+        var columns = new Grid { ColumnSpacing = 16, RowSpacing = 12 };
+        StackPanel Section(string heading)
+        {
+            var group = new StackPanel { Spacing = 5 };
+            var label = StartupText(heading, size: 12);
+            label.FontWeight = FontWeights.SemiBold;
+            group.Children.Add(label);
+            columns.Children.Add(group);
+            return group;
+        }
+        var observed = Section("What was observed");
+        observed.Children.Add(StartupCaption($"Source: {item.Source}"));
+        observed.Children.Add(StartupCaption($"First observed launch: {StartupOffset(item.Launch)} from trace start"));
+        observed.Children.Add(StartupCaption($"CPU work: {StartupDuration(item.Cpu)}"));
+        observed.Children.Add(StartupCaption($"Largest sampled private RAM per process: {StartupBytes(item.Memory)}"));
+        observed.Children.Add(StartupCaption($"Disk read / write: {StartupBytes(item.Read)} / {StartupBytes(item.Write)}"));
+        var evidence = Section("Evidence");
+        evidence.Children.Add(StartupCaption(item.Observation));
+        if (item.Process is { } recorded)
+            evidence.Children.Add(StartupCaption($"PID {recorded.ProcessId} · {recorded.Attribution}"));
+        if (item.Group is { } group)
+        {
+            evidence.Children.Add(StartupCaption($"{group.Processes.Length:N0} recorded process lifetimes"));
+            var inspectProcesses = StartupButton("Show recorded processes", "StartupAppProcesses", (_, _) =>
+            {
+                startupAppSearch.Text = "";
+                startupTimelineFocus = "entry:" + group.Id;
+                startupAppScope.SelectedIndex = 1;
+                ApplyStartupApps();
+                RenderSharedStartupTimeline();
+            });
+            evidence.Children.Add(inspectProcesses);
+        }
+        var details = StartupButton("View evidence", "StartupAppEvidence",
+            async (_, _) => await ShowDefenderDetailsAsync(item.Name, item.Detail +
+                $"\n\nDisk requests: {item.DiskRequests?.ToString("N0") ?? "--"}\nLongest disk service: {StartupDiskService(item.LongestDiskService)}"));
+        details.HorizontalAlignment = HorizontalAlignment.Left;
+        evidence.Children.Add(details);
+        ArrangeStartupDetailColumns(columns);
+        content.Children.Add(columns);
+        if (item.Group is { } recordedGroup)
+        {
+            var processNames = recordedGroup.Processes.OrderBy(process => process.LaunchSeconds).Take(5)
+                .Select(process => $"{StartupProcessName(process)} (PID {process.ProcessId})");
+            content.Children.Add(StartupCaption("Recorded processes: " + string.Join(", ", processNames) +
+                (recordedGroup.Processes.Length > 5 ? $" and {recordedGroup.Processes.Length - 5:N0} more." : ".")));
+        }
+        if ((item.Process is not null || item.Group is not null) &&
+            SelectedStartup?.Capture is { DurationSeconds: > 0 } capture &&
+            double.IsFinite(capture.DurationSeconds.Value))
+        {
+            var duration = capture.DurationSeconds.Value;
+            var alreadyRunning = item.Group?.Processes.Count(process => process.PresentAtTraceStart) ??
+                (item.Process!.PresentAtTraceStart ? 1 : 0);
+            if (alreadyRunning > 0)
+                content.Children.Add(StartupCaption($"{alreadyRunning:N0} already running at trace start"));
+            if (item.Launch is { } launch && double.IsFinite(launch) && launch >= 0 && launch <= duration)
+            {
+                var track = new Grid { Height = 8 };
+                track.ColumnDefinitions.Add(new() { Width = new GridLength(launch, GridUnitType.Star) });
+                track.ColumnDefinitions.Add(new() { Width = new GridLength(Math.Max(0.001, duration - launch), GridUnitType.Star) });
+                var background = new Border { Background = ThemePalette.Brush(ThemePalette.WithAlpha(StartupAccent, 40)),
+                    CornerRadius = new CornerRadius(4) };
+                Grid.SetColumnSpan(background, 2);
+                track.Children.Add(background);
+                var marker = new Border { Width = 3, Background = ThemePalette.Brush(StartupAccent),
+                    HorizontalAlignment = HorizontalAlignment.Left };
+                Grid.SetColumn(marker, 1);
+                track.Children.Add(marker);
+                content.Children.Add(track);
+                content.Children.Add(StartupCaption($"Trace start 0:00 · recording ends {StartupClock(duration)}"));
+            }
+            var charts = new Grid { ColumnSpacing = 12, RowSpacing = 8 };
+            void Chart(string label, Color color, (long Timestamp, double? Value)[] values)
+            {
+                var group = new StackPanel { Spacing = 3 };
+                group.Children.Add(StartupText(label));
+                var available = values.Where(value => value.Timestamp >= 0 &&
+                    value.Timestamp <= duration * 1000 && value.Value is >= 0 &&
+                    double.IsFinite(value.Value.Value)).ToArray();
+                if (available.Length == 0)
+                    group.Children.Add(StartupCaption("Not recorded"));
+                else if (available.Length == 1)
+                    group.Children.Add(StartupCaption(
+                        $"One sample: {Size((long)available[0].Value!.Value)} at +{available[0].Timestamp / 1000.0:0.0} s"));
+                else
+                {
+                    var plot = new ResourceHistoryVisual(color, inspect: true)
+                    {
+                        Height = 60, InspectionLabel = label,
+                        FormatTime = time => $"+{time / 1000.0:0.0}s",
+                        FormatValue = value => Size((long)value)
+                    };
+                    group.Children.Add(plot);
+                    plot.Update(values, (long)Math.Ceiling(duration * 1000),
+                        Math.Max(1, available.Max(value => value.Value!.Value)), duration);
+                    group.Children.Add(StartupCaption($"Maximum recorded: {Size((long)available.Max(value => value.Value!.Value))}"));
+                }
+                charts.Children.Add(group);
+            }
+            (long Timestamp, double? Value)[] Points(StartupActivityMetric metric)
+            {
+                if (item.Group is { } group)
+                    return StartupActivityChart.Points(group, metric)
+                        .Select(point => ((long)(point.Offset * 1000), point.Value)).ToArray();
+                var process = item.Process!;
+                if (metric == StartupActivityMetric.PrivateMemory)
+                    return process.Memory.Where(sample => double.IsFinite(sample.OffsetSeconds) && sample.OffsetSeconds >= 0)
+                        .Select(sample => ((long)(sample.OffsetSeconds * 1000), (double?)sample.PrivateWorkingSetBytes)).ToArray();
+                return process.Activity.Where(sample => double.IsFinite(sample.OffsetSeconds) && sample.OffsetSeconds >= 0)
+                    .Select(sample => ((long)(sample.OffsetSeconds * 1000),
+                        (double?)(metric == StartupActivityMetric.Read ? sample.ReadBytes : sample.WriteBytes))).ToArray();
+            }
+            Chart(item.Group is null ? "Private RAM · sampled" : "Largest sampled RAM per process",
+                ThemePalette.SeriesPurple2, Points(StartupActivityMetric.PrivateMemory));
+            Chart("Disk reads · per 5 seconds", StartupAccent, Points(StartupActivityMetric.Read));
+            Chart("Disk writes · per 5 seconds", ThemePalette.SeriesTeal1, Points(StartupActivityMetric.Write));
+            ArrangeStartupDetailColumns(charts);
+            content.Children.Add(charts);
+            if (startupSelectedInterval is not null)
+                content.Children.Add(StartupCaption("Charts: full recording · Values: selected interval"));
+        }
+        else
+            content.Children.Add(StartupCaption(item.Process is not null || item.Group is not null
+                ? "Charts are unavailable because the recording duration is missing."
+                : "Launch, memory and disk activity were not recorded for this item."));
+        return new Border { Child = content, BorderBrush = ThemePalette.Brush(StartupAccent),
+            BorderThickness = new Thickness(2, 0, 0, 0), Margin = new Thickness(0, 0, 0, 8) };
+    }
+
+    private static void ArrangeStartupDetailColumns(Grid grid)
+    {
+        void Arrange()
+        {
+            var count = Math.Min(grid.Children.Count, grid.ActualWidth >= 720 ? 3 : grid.ActualWidth >= 440 ? 2 : 1);
+            if (grid.ColumnDefinitions.Count == count) return;
+            grid.ColumnDefinitions.Clear();
+            grid.RowDefinitions.Clear();
+            for (var index = 0; index < count; index++)
+                grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            for (var index = 0; index < (grid.Children.Count + count - 1) / count; index++)
+                grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            for (var index = 0; index < grid.Children.Count; index++)
+            {
+                Grid.SetColumn((FrameworkElement)grid.Children[index], index % count);
+                Grid.SetRow((FrameworkElement)grid.Children[index], index / count);
+            }
+        }
+        grid.SizeChanged += (_, _) => Arrange();
+        Arrange();
     }
 
     private FrameworkElement BuildStartupHistory()
@@ -468,27 +835,127 @@ public sealed partial class MainWindow
             TableColumn.Of<StartupRun>("Started", 170, row => StartupDate(row.Boot?.BootStartUtc ?? row.Capture?.StartedUtc ?? row.Boot?.ReportedUtc),
                 row => row.Boot?.BootStartUtc ?? row.Capture?.StartedUtc ?? row.Boot?.ReportedUtc, alignRight: false),
             TableColumn.Of<StartupRun>("Transition", 120, row => row.Boot?.BootKind ?? row.Capture?.BootKind ?? "Unknown", alignRight: false),
-            TableColumn.Of<StartupRun>("Main path", 110, row => StartupDuration(row.Boot?.MainPathMilliseconds), row => row.Boot?.MainPathMilliseconds),
-            TableColumn.Of<StartupRun>("Post-boot", 110, row => StartupDuration(row.Boot?.PostBootMilliseconds), row => row.Boot?.PostBootMilliseconds),
-            TableColumn.Of<StartupRun>("Sign-in wait", 115, row => StartupDuration(row.Boot?.SignInWaitMilliseconds), row => row.Boot?.SignInWaitMilliseconds),
-            TableColumn.Of<StartupRun>("Recorded (m:ss)", 130, row => StartupClock(row.Capture?.DurationSeconds), row => row.Capture?.DurationSeconds,
-                toolTip: "Recording duration, not time until startup completed."),
+            TableColumn.Of<StartupRun>("Windows timings", 220,
+                row => $"Main {StartupHeadlineDuration(row.Boot?.MainPathMilliseconds)} / Post {StartupHeadlineDuration(row.Boot?.PostBootMilliseconds)}",
+                row => row.Boot?.BootMilliseconds,
+                toolTip: "Windows-reported intervals; not power-button-to-ready time."),
             TableColumn.Of<StartupRun>("Coverage", ActivityReadings.WideWidth, row => StartupCoverageLabel(row.Capture), alignRight: false),
-        }, row => ((StartupRun)row).Id, 0, true, maximumRows: 1000, singleSelection: true);
+        }, row => ((StartupRun)row).Id, 0, true, maximumRows: 1000, singleSelection: true, rowHeight: 36, rowLines: true);
         startupHistory.RowTapped += row =>
         {
             startupSelectedRun = ((StartupRun)row).Id;
             SelectStartupRunItem();
-            startupViewIndex = 0;
-            SelectStartupView();
             ApplyStartupSelection();
         };
         var table = StartupSearchView(startupHistory, "StartupHistory", "boot history", ApplyStartupHistory,
             out startupHistorySearch, out startupHistorySummary);
         startupBaseline = StartupCaption("Select a boot to compare matching transitions.", "StartupBaseline");
-        var overview = new StackPanel { Padding = new Thickness(12, 8, 12, 0) };
-        overview.Children.Add(startupBaseline);
-        return DefenderOverviewTable(overview, table);
+        var overview = new StackPanel { Spacing = 12, Padding = new Thickness(8) };
+        var title = StartupText("Comparison inspector", size: 16);
+        title.FontWeight = FontWeights.SemiBold;
+        overview.Children.Add(title);
+        startupHistoryReference = StartupCombo();
+        startupHistoryReference.Header = "Compare with an earlier startup";
+        startupHistoryReference.HorizontalAlignment = HorizontalAlignment.Stretch;
+        startupHistoryReference.PlaceholderText = "No earlier comparable startup";
+        AutomationProperties.SetAutomationId(startupHistoryReference, "StartupHistoryReference");
+        startupHistoryReference.SelectionChanged += (_, _) =>
+        {
+            if (startupHistoryReferenceUpdating) return;
+            startupHistoryReferenceId = (startupHistoryReference.SelectedItem as ComboBoxItem)?.Tag as string;
+            RenderStartupHistoryComparison();
+        };
+        var values = new Grid { ColumnSpacing = 16, RowSpacing = 6 };
+        values.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        values.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        var selectedValue = new StackPanel { Spacing = 2 };
+        selectedValue.Children.Add(StartupCaption("Selected startup"));
+        startupHistorySelected = StartupText("--", "StartupHistorySelected", 12);
+        selectedValue.Children.Add(startupHistorySelected);
+        values.Children.Add(selectedValue);
+        var previousValue = new StackPanel { Spacing = 2 };
+        previousValue.Children.Add(StartupCaption("Earlier startup"));
+        startupHistoryPrevious = StartupText("--", "StartupHistoryPrevious", 12);
+        previousValue.Children.Add(startupHistoryPrevious);
+        Grid.SetColumn(previousValue, 1);
+        values.Children.Add(previousValue);
+        overview.Children.Add(values);
+        overview.Children.Add(new Border { Height = 1, Background = (Brush)Application.Current.Resources["GridLineBrush"] });
+        var comparisonTitle = StartupText("Windows-reported timings", size: 14);
+        comparisonTitle.FontWeight = FontWeights.SemiBold;
+        overview.Children.Add(comparisonTitle);
+        var chart = new Grid { ColumnSpacing = 8, RowSpacing = 14 };
+        chart.ColumnDefinitions.Add(new() { Width = new GridLength(110) });
+        chart.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        chart.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        var metricNames = new[] { "Main boot", "Post-boot", "Sign-in wait" };
+        for (var metric = 0; metric < metricNames.Length; metric++)
+        {
+            chart.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            var label = StartupText(metricNames[metric]);
+            Grid.SetRow(label, metric);
+            chart.Children.Add(label);
+            for (var side = 0; side < 2; side++)
+            {
+                var cell = new StackPanel { Spacing = 4 };
+                var index = metric * 2 + side;
+                startupHistoryBars[index] = new ProgressBar { Height = 8, Minimum = 0, Maximum = 1,
+                    Foreground = ThemePalette.Brush(StartupAccent) };
+                startupHistoryBarValues[index] = StartupCaption("--");
+                cell.Children.Add(startupHistoryBars[index]);
+                cell.Children.Add(startupHistoryBarValues[index]);
+                Grid.SetRow(cell, metric);
+                Grid.SetColumn(cell, side + 1);
+                chart.Children.Add(cell);
+            }
+        }
+        overview.Children.Add(chart);
+        startupHistoryDifference = StartupCaption("", "StartupHistoryDifference");
+        overview.Children.Add(startupHistoryDifference);
+        overview.Children.Add(startupHistoryReference);
+        var actions = new Controls.WrapPanel { HorizontalSpacing = 8, VerticalSpacing = 4 };
+        actions.Children.Add(StartupButton("Compare recorded app CPU work", "StartupCompareApps", (_, _) =>
+        {
+            startupViewIndex = 3;
+            SelectStartupView();
+        }));
+        var details = StartupButton("Baseline details", "StartupHistoryBaselineDetails");
+        details.Flyout = new Flyout { Content = startupBaseline };
+        actions.Children.Add(details);
+        overview.Children.Add(actions);
+        var root = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
+        root.Children.Add(table);
+        var inspector = new ScrollViewer { Content = overview, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Disabled };
+        root.Children.Add(new Border { Style = (Style)Application.Current.Resources["ActivityReadingsSurfaceStyle"],
+            VerticalAlignment = VerticalAlignment.Stretch, Child = inspector });
+        void Arrange()
+        {
+            var wide = root.ActualWidth >= 850;
+            if (root.ColumnDefinitions.Count == (wide ? 2 : 1)) return;
+            root.ColumnDefinitions.Clear();
+            root.RowDefinitions.Clear();
+            inspector.MaxHeight = wide ? double.PositiveInfinity : 260;
+            if (wide)
+            {
+                root.ColumnDefinitions.Add(new() { Width = new GridLength(3, GridUnitType.Star) });
+                root.ColumnDefinitions.Add(new() { Width = new GridLength(2, GridUnitType.Star) });
+                root.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+                Grid.SetRow(table, 0); Grid.SetColumn(table, 0);
+                Grid.SetRow((FrameworkElement)root.Children[1], 0); Grid.SetColumn((FrameworkElement)root.Children[1], 1);
+            }
+            else
+            {
+                root.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+                root.RowDefinitions.Add(new() { Height = GridLength.Auto });
+                root.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+                Grid.SetRow((FrameworkElement)root.Children[1], 0); Grid.SetColumn((FrameworkElement)root.Children[1], 0);
+                Grid.SetRow(table, 1); Grid.SetColumn(table, 0);
+            }
+        }
+        root.SizeChanged += (_, _) => Arrange();
+        Arrange();
+        return root;
     }
 
     private FrameworkElement BuildStartupComparison()
@@ -520,7 +987,14 @@ public sealed partial class MainWindow
         };
         startupComparison.RowToolTip = row => ((StartupEntryComparison)row).Name + "\n" + ((StartupEntryComparison)row).Observation;
         var overview = new StackPanel { Spacing = 6, Padding = new Thickness(12, 8, 12, 6) };
-        overview.Children.Add(StartupCaption("CPU work by startup app. Select a row for disk costs and launch timing."));
+        overview.Children.Add(StartupButton("Back to history", "StartupComparisonBack", (_, _) =>
+        {
+            startupViewIndex = 2;
+            SelectStartupView();
+        }));
+        var comparisonScope = StartupCaption("Most recent compatible recording · CPU work");
+        ToolTipService.SetToolTip(comparisonScope, "CPU work is not startup delay. Select a row for disk costs and launch timing.");
+        overview.Children.Add(comparisonScope);
         startupComparisonWindow = StartupCombo();
         AutomationProperties.SetName(startupComparisonWindow, "Comparison interval after sign-in");
         AutomationProperties.SetAutomationId(startupComparisonWindow, "StartupComparisonWindow");
@@ -626,10 +1100,11 @@ public sealed partial class MainWindow
             .OrderBy(process => process.LaunchSeconds).Take(12).ToArray() ?? [];
         if (processes.Length == 0)
         {
-            startupLifetimeText.Text = capture is null ? "No process recording." : "No confidently matched startup-process lifetimes. See Startup apps for all recorded processes.";
+            startupLifetimeText.Text = capture is null ? "No process recording." : "No matched startup processes.";
             return;
         }
-        startupLifetimeText.Text = "Matched process lifetimes / first 12. Bar end is exit or recording end, not readiness.";
+        startupLifetimeText.Text = "Matched process lifetimes · first 12";
+        ToolTipService.SetToolTip(startupLifetimeText, "Bar end is exit or recording end, not readiness.");
         startupLifetimeRows.ColumnDefinitions.Add(new() { Width = new GridLength(160) });
         startupLifetimeRows.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         var end = Math.Max(1, capture!.DurationSeconds ??

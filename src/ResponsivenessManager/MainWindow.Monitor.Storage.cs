@@ -116,11 +116,13 @@ public sealed partial class MainWindow
         ], row => ((StorageVolume)row).Id, 0, "No mapped local volumes reported for this device.");
         storageVolumes.SetSortAscending();
         storageVolumes.RowToolTip = row => ((StorageVolume)row).Status ?? ((StorageVolume)row).Id;
+        ToolTipService.SetToolTip(storageVolumes, "Volume space is filesystem-level and excludes unallocated device space.");
         AutomationProperties.SetAutomationId(storageVolumes, "StorageVolumes");
         AutomationProperties.SetName(storageVolumes, "Storage volumes");
         body.Children.Add(storageVolumes);
-        storageVolumeContext = MemoryText("Volume space is filesystem-level, not a physical-disk allocation breakdown.", 11);
+        storageVolumeContext = MemoryText("", 11);
         storageVolumeContext.Foreground = HeatBrushes.Label;
+        storageVolumeContext.Visibility = Visibility.Collapsed;
         AutomationProperties.SetAutomationId(storageVolumeContext, "StorageVolumeContext");
         body.Children.Add(storageVolumeContext);
         var details = new StackPanel { Spacing = 10 };
@@ -350,11 +352,11 @@ public sealed partial class MainWindow
         var volumes = disk is not null ? inventory.Volumes.Where(volume => volume.DiskNumbers.Contains(disk.Number)).ToArray() : [];
         storageVolumes.SetRows(mapped ? volumes : []);
         storageVolumes.Height = Math.Min(360, 48 + volumes.Length * 26);
-        storageVolumeContext.Text = volumes.Any(volume => volume.DiskNumbers.Count > 1)
-            ? "Spanned volumes show total space; do not sum across disks."
-            : "Volume space excludes unallocated device space.";
+        var spanned = volumes.Any(volume => volume.DiskNumbers.Count > 1);
+        storageVolumeContext.Text = spanned ? "Spanned volumes: totals are shared across disks." : "";
         if (volumes.Any(volume => volume.Status is not null))
-            storageVolumeContext.Text += " Some details unavailable; hover the row.";
+            storageVolumeContext.Text += (spanned ? " · " : "") + "Some volume details unavailable.";
+        storageVolumeContext.Visibility = storageVolumeContext.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         var reliability = healthFresh ? disk?.Reliability : null;
         storageFacts.Text = disk is null ? "No accessible Windows storage devices reported."
             : $"{disk.Name}\nDisk {disk.Number}  |  {disk.Bus}  |  {disk.Media}  |  Device capacity: {Size(disk.CapacityBytes)}\n" +

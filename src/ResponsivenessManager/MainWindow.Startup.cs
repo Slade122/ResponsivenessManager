@@ -141,7 +141,8 @@ public sealed partial class MainWindow
 
     private static string RunLabel(StartupBootRecord? boot, StartupCaptureResult? capture) =>
         $"{StartupDate(boot?.BootStartUtc ?? capture?.StartedUtc ?? boot?.ReportedUtc)} / " +
-        $"{boot?.BootKind ?? capture?.BootKind ?? "Unknown"} / {StartupCoverageLabel(capture)}";
+        (capture is null ? "Windows history" : capture.Partial || capture.EventsLost > 0 || capture.EvidenceTruncated
+            ? "Incomplete recording" : "Recording");
 
     private void SelectStartupRunItem()
     {
@@ -154,7 +155,54 @@ public sealed partial class MainWindow
         var run = SelectedStartup;
         var boot = run?.Boot;
         var capture = run?.Capture;
-        startupHeading.Text = run is null ? "No recorded boot data." : "Boot phases, app activity and resource costs";
+        var summary = StartupSummary.Create(boot, capture, startupBoots.Warnings.Length > 0);
+        RenderStartupOverviewTimeline(StartupOverviewTimeline.Create(boot, capture));
+        RenderStartupOverviewRecording(capture);
+        startupOverviewTime.Text = summary.Time;
+        ToolTipService.SetToolTip(startupOverviewTime, summary.TimeExplanation);
+        startupOverviewComparison.Text = StartupHistoryPresentation.OverviewComparison(boot, startupBoots.Boots);
+        startupOverviewSignInWait.Visibility = boot?.SignInWaitMilliseconds is { } wait && double.IsFinite(wait) && wait >= 0
+            ? Visibility.Visible : Visibility.Collapsed;
+        startupOverviewSignInWait.Text = $"Sign-in wait: {StartupHeadlineDuration(boot?.SignInWaitMilliseconds)} · separate";
+        startupOverviewFindings.Text = boot is null ? "Windows report unavailable." :
+            boot.Diagnostics.Length == 0 ? "No Windows-flagged items." :
+            $"{boot.Diagnostics.Length:N0} Windows-flagged item{(boot.Diagnostics.Length == 1 ? "" : "s")}";
+        ToolTipService.SetToolTip(startupOverviewFindings, summary.Findings);
+        startupOverviewFlaggedList.Children.Clear();
+        foreach (var diagnostic in (boot?.Diagnostics ?? []).Take(8))
+        {
+            var row = new Grid { ColumnSpacing = 8, Padding = new Thickness(0, 7, 0, 7),
+                BorderBrush = (Brush)Application.Current.Resources["GridLineBrush"], BorderThickness = new Thickness(0, 0, 0, 1) };
+            row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            var name = new StackPanel { Spacing = 2 };
+            name.Children.Add(StartupText(diagnostic.FriendlyName));
+            name.Children.Add(StartupCaption(diagnostic.Category));
+            row.Children.Add(name);
+            var extraTime = StartupText(StartupDuration(diagnostic.DegradationMilliseconds));
+            extraTime.Foreground = ThemePalette.Brush(StartupAccent);
+            extraTime.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(extraTime, 1);
+            row.Children.Add(extraTime);
+            var button = new Button { Content = row, Style = (Style)Application.Current.Resources["TabButtonStyle"],
+                HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch };
+            ToolTipService.SetToolTip(button, "Windows-reported extra time. Select for the report.");
+            button.Click += async (_, _) => await ShowDefenderDetailsAsync(diagnostic.FriendlyName, StartupDiagnosticDetails(diagnostic));
+            startupOverviewFlaggedList.Children.Add(button);
+        }
+        startupOverviewReportsAction.Visibility = boot?.Diagnostics.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        startupOverviewAppsAction.Visibility = capture is null ? Visibility.Collapsed : Visibility.Visible;
+        startupOverviewCoverage.Text = run is null ? "No startup selected" : StartupCoverageLabel(capture);
+        if (startupBoots.Warnings.Length > 0 || boot?.Warnings.Length > 0)
+            startupOverviewCoverage.Text += " · Windows data incomplete";
+        if (capture?.Warnings.Length > 0)
+            startupOverviewCoverage.Text += " · Recording warnings";
+        ToolTipService.SetToolTip(startupOverviewCoverage, summary.Coverage);
+        if (startupAppScopeRunId != run?.Id)
+        {
+            startupAppScopeRunId = run?.Id;
+            startupAppScope.SelectedIndex = (int)StartupSummary.InitialAppScope(boot, capture);
+        }
         startupMainPath.Text = StartupHeadlineDuration(boot?.MainPathMilliseconds);
         startupPostBoot.Text = StartupHeadlineDuration(boot?.PostBootMilliseconds);
         startupSignInWait.Text = StartupHeadlineDuration(boot?.SignInWaitMilliseconds);
@@ -169,7 +217,7 @@ public sealed partial class MainWindow
             : $"{StartupCoverageLabel(capture)} / {capture.DurationSeconds:0.0} s recorded / " +
               $"{capture.Processes.Length:N0} process lifetimes / {capture.EventsLost:N0} lost events";
         if (startupBoots.Warnings.Length > 0 || boot?.Warnings.Length > 0)
-            startupCoverage.Text += " / Boot source incomplete; see Measurement details.";
+            startupCoverage.Text += " / Boot source incomplete";
         startupPhaseBar.Children.Clear();
         startupPhaseBar.ColumnDefinitions.Clear();
         var traced = capture?.BootPhases ?? [];
@@ -216,7 +264,7 @@ public sealed partial class MainWindow
             : $"Main path {StartupDuration(boot?.MainPathMilliseconds)} / " +
               $"Post-boot {StartupDuration(boot?.PostBootMilliseconds)} / Windows total {StartupDuration(boot?.BootMilliseconds)}";
         RenderStartupTimeline(boot);
-        startupOrigin.Text = capture is null ? "Windows reports boot phases and flagged slow items. Record the next startup with WPR for full process timing and activity."
+        startupOrigin.Text = capture is null ? "Windows history · No process recording"
             : $"Timing origin: {capture.TimingOrigin}. " +
               (capture.LogonOffsetSeconds is { } logon ? $"Interactive logon: {StartupOffset(logon)} / session {capture.SessionId}. " : "") +
               $"CPU: {capture.CpuMethod}.";
@@ -225,19 +273,22 @@ public sealed partial class MainWindow
         var end = (long)Math.Ceiling(duration * 1000);
         startupCpuPlot.Update(samples.Select(sample => ((long)(sample.OffsetSeconds * 1000), sample.CpuPercent)).ToArray(), end, 100, duration);
         startupDiskPlot.Update(samples.Select(sample => ((long)(sample.OffsetSeconds * 1000), sample.DiskActivePercent)).ToArray(), end, 100, duration);
-        startupGraphAxis.Text = capture is null ? "Activity unavailable; no retrospective reconstruction."
-            : $"Trace +0 s to +{duration:0.0} s / gaps mean unavailable samples.";
+        startupGraphAxis.Text = capture is null ? "Activity unavailable."
+            : $"Trace +0 s to +{duration:0.0} s";
+        ToolTipService.SetToolTip(startupGraphAxis, "Gaps mean unavailable samples.");
         RenderStartupLifetimes(capture);
         var baseline = boot is null ? null : StartupHistory.Baseline(boot, startupBoots.Boots);
         startupBaseline.Text = baseline is null || baseline.Count == 0 ? "No earlier matching boot type for comparison."
             : $"Earlier {boot!.BootKind} median / up to {baseline.Count} boots: main path {StartupDuration(baseline.MainPathMilliseconds)}, " +
-              $"post-boot {StartupDuration(baseline.PostBootMilliseconds)}. Sign-in waiting is separate.";
+              $"post-boot {StartupDuration(baseline.PostBootMilliseconds)}.";
+        ToolTipService.SetToolTip(startupBaseline, "Sign-in waiting is separate.");
         if (capture is not null && StartupHistory.ConfigurationChanges(capture, startupCaptures) is { } changes)
             startupBaseline.Text += $"\nRecorded inventory changes: {changes.Added} added / {changes.Removed} removed / {changes.Changed} changed.";
         ApplyStartupPhases();
         ApplyStartupApps();
         ApplyStartupHistory();
         ApplyStartupComparison();
+        RenderStartupAdvanced(boot, capture);
         RenderSharedStartupTimeline();
     }
 
@@ -367,8 +418,115 @@ public sealed partial class MainWindow
         startupPhases.EmptyMessage = query.Length > 0 ? "No matching phases or delays." : "Windows boot-phase details unavailable.";
         startupPhases.SetRows(matches);
         startupPhaseSummary.Text = windowsRows
-            ? $"{matches.Length:N0} of {rows.Count:N0} Windows-reported rows | {boot?.Diagnostics.Length ?? 0:N0} slow items | Durations may overlap; don't add"
-            : $"{matches.Length:N0} of {rows.Count:N0} slow items reported by Windows | Open Windows-reported timings for phase rows";
+            ? $"{matches.Length:N0} of {rows.Count:N0} Windows-reported rows | {boot?.Diagnostics.Length ?? 0:N0} slow items"
+            : $"{matches.Length:N0} of {rows.Count:N0} slow items reported by Windows";
+        ToolTipService.SetToolTip(startupPhaseSummary, "Durations may overlap; do not add them.");
+    }
+
+    private void RenderStartupOverviewTimeline(StartupOverviewTimeline timeline)
+    {
+        startupOverviewTimelineDescription.Text = timeline.Stages.Length == 0 ? timeline.Description :
+            SelectedStartup?.Capture?.BootPhases.Length > 0 ? "Recorded phases · trace time" : "Windows-reported phases";
+        ToolTipService.SetToolTip(startupOverviewTimelineDescription, timeline.Description);
+        startupOverviewTimelineBar.Children.Clear();
+        startupOverviewTimelineBar.ColumnDefinitions.Clear();
+        startupOverviewTimelineStages.Children.Clear();
+        startupOverviewTimelineAxis.Children.Clear();
+        startupOverviewTimelineAxis.ColumnDefinitions.Clear();
+        startupOverviewTimelineBar.Visibility = timeline.Stages.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (timeline.Stages.Length > 0)
+        {
+            var total = timeline.Stages.Sum(stage => stage.Seconds);
+            for (var index = 0; index < 4; index++)
+                startupOverviewTimelineAxis.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            for (var tick = 0; tick < 5; tick++)
+            {
+                var label = StartupCaption($"{total * tick / 4:0.#} s");
+                label.HorizontalAlignment = tick == 4 ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+                Grid.SetColumn(label, Math.Min(tick, 3));
+                startupOverviewTimelineAxis.Children.Add(label);
+            }
+        }
+        foreach (var stage in timeline.Stages)
+        {
+            var color = ThemePalette.Brush(StartupPhaseColor(stage.Key));
+            var index = startupOverviewTimelineBar.ColumnDefinitions.Count;
+            startupOverviewTimelineBar.ColumnDefinitions.Add(new() { Width = new GridLength(stage.Seconds, GridUnitType.Star) });
+            var segment = new Border { Background = color, CornerRadius = new CornerRadius(3) };
+            AutomationProperties.SetName(segment, $"{stage.Name}: {stage.Duration}. {stage.Note}");
+            Grid.SetColumn(segment, index);
+            startupOverviewTimelineBar.Children.Add(segment);
+
+            var text = new StackPanel { Spacing = 2, Width = 140 };
+            var label = StartupText(stage.Name, size: 11);
+            label.MaxLines = 2;
+            label.TextTrimming = TextTrimming.CharacterEllipsis;
+            label.Foreground = color;
+            text.Children.Add(label);
+            text.Children.Add(StartupCaption(stage.Duration));
+            ToolTipService.SetToolTip(text, $"{stage.Name}: {stage.Duration}. {stage.Note}");
+            startupOverviewTimelineStages.Children.Add(text);
+        }
+    }
+
+    private void RenderStartupOverviewRecording(StartupCaptureResult? capture)
+    {
+        var recording = StartupOverviewRecording.Create(capture);
+        startupOverviewProcesses.Children.Clear();
+        startupOverviewProcessesAction.Visibility = recording is null ? Visibility.Collapsed : Visibility.Visible;
+        if (recording is null)
+        {
+            startupOverviewRecordingSummary.Text = "No process recording for this startup.";
+            startupOverviewProcessesDescription.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        startupOverviewProcessesDescription.Visibility = Visibility.Visible;
+        startupOverviewRecordingSummary.Text =
+            $"{recording.MatchedEntries:N0} startup entries matched / {recording.MatchedProcesses:N0} matched process lifetimes / " +
+            $"{recording.ObservedLaunches:N0} observed launches of {recording.ProcessCount:N0} recorded process lifetimes";
+        startupOverviewProcessesDescription.Text = recording.LargestMemorySamples.Length == 0
+            ? "No private RAM samples were available for recorded processes."
+            : "Largest sampled private RAM per process";
+        ToolTipService.SetToolTip(startupOverviewProcessesDescription,
+            "Samples may miss the true peak. Memory use is not a measure of startup delay.");
+        var maximumMemory = recording.LargestMemorySamples.FirstOrDefault()?.SampledPrivateBytes ?? 0;
+        foreach (var item in recording.LargestMemorySamples)
+        {
+            var process = item.Process;
+            var name = System.IO.Path.GetFileName(process.Image);
+            if (string.IsNullOrWhiteSpace(name)) name = $"PID {process.ProcessId}";
+            var row = new Grid { ColumnSpacing = 8, RowSpacing = 3, Padding = new Thickness(0, 5, 0, 5),
+                BorderBrush = (Brush)Application.Current.Resources["GridLineBrush"],
+                BorderThickness = new Thickness(0, 0, 0, 1) };
+            row.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            row.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            row.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            row.RowDefinitions.Add(new() { Height = GridLength.Auto });
+            var title = StartupText($"{name}  ·  PID {process.ProcessId}", size: 12);
+            title.TextTrimming = TextTrimming.CharacterEllipsis;
+            row.Children.Add(title);
+            var value = StartupText(StartupBytes(item.SampledPrivateBytes), size: 12);
+            value.Foreground = ThemePalette.Brush(StartupAccent);
+            Grid.SetColumn(value, 1);
+            row.Children.Add(value);
+            var launch = StartupCaption(process.PresentAtTraceStart ? "Already running at trace start" :
+                double.IsFinite(process.LaunchSeconds) && process.LaunchSeconds >= 0
+                    ? $"Observed launch {StartupOffset(process.LaunchSeconds)} from trace start"
+                    : "Launch time unavailable");
+            Grid.SetRow(launch, 1);
+            Grid.SetColumnSpan(launch, 2);
+            row.Children.Add(launch);
+            var bar = new ProgressBar { Minimum = 0, Maximum = 100,
+                Value = maximumMemory > 0 ? 100d * item.SampledPrivateBytes / maximumMemory : 0,
+                Height = 4, HorizontalAlignment = HorizontalAlignment.Stretch };
+            AutomationProperties.SetName(bar, $"{name}: sampled private RAM {StartupBytes(item.SampledPrivateBytes)}");
+            Grid.SetRow(bar, 2);
+            Grid.SetColumnSpan(bar, 2);
+            row.Children.Add(bar);
+            startupOverviewProcesses.Children.Add(row);
+        }
     }
 
     private static Color StartupPhaseColor(string key) => key switch
@@ -546,7 +704,7 @@ public sealed partial class MainWindow
         {
             startupActivitySummary.Text = capture is null
                 ? "No process recording for this boot."
-                : "Activity is available for startup matches or all recorded processes.";
+                : "No activity for this view.";
             return;
         }
         var duration = capture.DurationSeconds ?? 0;
@@ -563,12 +721,6 @@ public sealed partial class MainWindow
             return;
         }
         var metric = startupActivityMetric.SelectedIndex;
-        double? Value(StartupProcessActivity item) => metric switch
-        {
-            1 => item.ReadBytes,
-            2 => item.WriteBytes,
-            _ => item.CpuMilliseconds
-        };
         var all = StartupActivityOverview.Build(capture, matchedOnly: scope == 0);
         StartupActivityGroup? focused = null;
         if (scope == 0 && startupActivityFocus is not null)
@@ -580,8 +732,13 @@ public sealed partial class MainWindow
                 all = StartupActivityOverview.Build(capture, matchedOnly: false).Where(group => ids.Contains(group.Id)).ToArray();
             }
         }
-        var ranked = all.OrderByDescending(group => group.Activity.Where(item => item.OffsetSeconds >= startOffset && item.OffsetSeconds < window)
-                .Select(Value).Where(value => value is not null).Sum(value => value!.Value))
+        var points = all.ToDictionary(group => group.Id,
+            group => StartupActivityChart.Points(group, (StartupActivityMetric)metric), StringComparer.Ordinal);
+        var ranked = all.OrderByDescending(group => metric == 4
+                ? points[group.Id].Where(item => item.Offset >= startOffset && item.Offset < window)
+                    .Select(item => item.Value).Max() ?? 0
+                : points[group.Id].Where(item => item.Offset >= startOffset && item.Offset < window)
+                    .Select(item => item.Value).Where(value => value is not null).Sum(value => value!.Value))
             .ThenBy(group => group.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
         startupActivityPage = Math.Clamp(startupActivityPage, 0, Math.Max(0, (ranked.Length - 1) / 10));
@@ -593,15 +750,15 @@ public sealed partial class MainWindow
             startupActivitySummary.Text = "No matching recorded processes for this view.";
             return;
         }
-        var maximum = ranked.SelectMany(group => group.Activity)
-            .Where(item => item.OffsetSeconds >= startOffset && item.OffsetSeconds < window)
-            .Select(Value).Where(value => value is > 0).Select(value => value!.Value).DefaultIfEmpty(0).Max();
-        var metricName = metric switch { 1 => "disk reads", 2 => "disk writes", _ => "sampled CPU work" };
-        startupActivitySummary.Text = (focused is null ? "" : $"{focused.Name} / processes / ") +
-            $"Showing {startupActivityPage * 10 + 1}-{startupActivityPage * 10 + groups.Length} of {all.Length} / +{startOffset:0.#} to +{window:0.#} s / {metricName} per 5 s; brighter means more work" +
-            (capture.LogonOffsetSeconds is { } signIn && signIn >= startOffset && signIn <= window ? $" / vertical mark: logon +{signIn:0.0} s" : "") +
-            (scope == 0 && focused is null ? " / select an entry to expand its processes" : "") +
-            ". Blank or unavailable is not app readiness.";
+        var maximum = ranked.SelectMany(group => points[group.Id])
+            .Where(item => item.Offset >= startOffset && item.Offset < window)
+            .Select(item => item.Value).Where(value => value is > 0).Select(value => value!.Value).DefaultIfEmpty(0).Max();
+        var metricName = metric switch { 1 => "disk reads", 2 => "disk writes", 3 => "process launches", 4 => "largest sampled per-process private RAM", _ => "sampled CPU work" };
+        startupActivitySummary.Text = (focused is null ? "" : $"{focused.Name} / ") +
+            $"{startupActivityPage * 10 + 1}-{startupActivityPage * 10 + groups.Length} of {all.Length} / +{startOffset:0.#} to +{window:0.#} s / {metricName} per 5 s" +
+            (capture.LogonOffsetSeconds is { } signIn && signIn >= startOffset && signIn <= window ? $" / sign-in +{signIn:0.0} s" : "");
+        ToolTipService.SetToolTip(startupActivitySummary,
+            "Brighter blocks indicate more activity. Blank or unavailable does not establish app readiness.");
         startupActivityRows.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(220) });
         startupActivityRows.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         var bucketCount = (int)Math.Ceiling((window - startOffset) / StartupCaptureAnalyzer.ActivityBucketSeconds);
@@ -646,11 +803,11 @@ public sealed partial class MainWindow
             };
             Grid.SetColumnSpan(track, bucketCount);
             lane.Children.Add(track);
-            foreach (var item in group.Activity.Where(item => item.OffsetSeconds >= startOffset && item.OffsetSeconds < window))
+            foreach (var item in points[group.Id].Where(item => item.Offset >= startOffset && item.Offset < window))
             {
-                var value = Value(item);
+                var value = item.Value;
                 if (value is not > 0 || maximum <= 0) continue;
-                var bucket = (int)((item.OffsetSeconds - startOffset) / StartupCaptureAnalyzer.ActivityBucketSeconds);
+                var bucket = (int)((item.Offset - startOffset) / StartupCaptureAnalyzer.ActivityBucketSeconds);
                 if (bucket < 0 || bucket >= bucketCount) continue;
                 var bar = new Border
                 {
@@ -658,9 +815,9 @@ public sealed partial class MainWindow
                     Opacity = Math.Clamp(Math.Sqrt(value.Value / maximum), 0.18, 1),
                     CornerRadius = new CornerRadius(1)
                 };
-                var text = metric == 0 ? StartupDuration(value) : Size((long)value.Value);
-                var detail = $"{group.Name}: {metricName} {text} from {StartupOffset(item.OffsetSeconds)} " +
-                    $"to {StartupOffset(Math.Min(window, item.OffsetSeconds + StartupCaptureAnalyzer.ActivityBucketSeconds))}.";
+                var text = metric == 0 ? StartupDuration(value) : metric == 3 ? value.Value.ToString("N0") : Size((long)value.Value);
+                var detail = $"{group.Name}: {metricName} {text} from {StartupOffset(item.Offset)} " +
+                    $"to {StartupOffset(Math.Min(window, item.Offset + StartupCaptureAnalyzer.ActivityBucketSeconds))}.";
                 ToolTipService.SetToolTip(bar, detail);
                 AutomationProperties.SetName(bar, detail);
                 Grid.SetColumn(bar, bucket);
@@ -683,28 +840,56 @@ public sealed partial class MainWindow
         }
     }
 
+    private void ClearStartupAppFilters()
+    {
+        startupTimelineFocus = null;
+        startupSelectedInterval = startupTimelineDomain = null;
+        startupFocusedPhaseKey = null;
+        startupInspectedPhaseStep = null;
+        startupAppSearch.Text = "";
+        RenderSharedStartupTimeline();
+    }
+
     private void ApplyStartupApps()
     {
         var capture = SelectedStartup?.Capture;
         var diagnostics = SelectedStartup?.Boot?.Diagnostics ?? [];
         var rows = new List<StartupAppRow>();
         var scope = startupAppScope?.SelectedIndex ?? 0;
-        var inventory = scope == 4 ? startupInventory.Entries : capture?.Inventory ?? startupInventory.Entries;
-        var serviceEntries = inventory.Where(entry => entry.IsService).Select(entry => entry.Id).ToHashSet(StringComparer.Ordinal);
+        var inventory = scope == 4 ? startupInventory.Entries : capture?.Inventory ?? [];
         inventory = inventory.Where(entry => !entry.IsService).ToArray();
-        if (capture is not null && scope is 0 or 1)
+        var visibleProcesses = capture?.Processes.Where(process => StartupFocusMatches(process) &&
+            (startupSelectedInterval is null || startupSelectedInterval.Overlaps(
+                process.LaunchSeconds, process.ExitSeconds ?? capture.DurationSeconds ?? 0))).ToArray() ?? [];
+        if (capture is not null && scope == 0)
         {
-            foreach (var process in capture.Processes.Where(process => (scope == 1 ||
-                process.StartupEntryId is { } entryId && !serviceEntries.Contains(entryId)) &&
-                StartupFocusMatches(process) && (startupSelectedInterval is null ||
-                    startupSelectedInterval.Overlaps(process.LaunchSeconds, process.ExitSeconds ?? capture.DurationSeconds ?? 0))))
+            foreach (var item in StartupAppGrouping.Build(capture, visibleProcesses, startupSelectedInterval))
+            {
+                var group = item.Group;
+                var entry = inventory.FirstOrDefault(entry => entry.Id == group.Id);
+                var source = entry?.Source ?? "Startup entry";
+                var observation = $"{group.Processes.Length:N0} recorded process lifetime" +
+                    (group.Processes.Length == 1 ? "" : "s") + " matched";
+                rows.Add(new("entry-group:" + group.Id, group.Name, source, item.FirstLaunch,
+                    item.CpuMilliseconds, item.ReadBytes, item.WriteBytes, null, null, observation,
+                    $"{group.Name}\nSource: {source}\nConfigured trigger: {entry?.Trigger ?? "--"}\n\n" +
+                    $"{observation}. A match is a candidate attribution, not proof this entry caused a delay.\n" +
+                    "CPU and disk totals cover the recorded processes; unknown values remain unavailable. " +
+                    "RAM is the largest sample for one process, not a sum or an exact app peak.",
+                    entry?.Trigger ?? "Unproven", item.LargestSampledPrivateBytes, Group: group));
+            }
+        }
+        if (capture is not null && scope == 1)
+        {
+            foreach (var process in visibleProcesses)
             {
                 var interval = startupSelectedInterval is { } selection ? StartupTimeline.Costs(capture, process, selection) : null;
                 var entry = inventory.FirstOrDefault(entry => entry.Id == process.StartupEntryId);
                 var name = System.IO.Path.GetFileName(process.Image);
                 if (string.IsNullOrEmpty(name)) name = $"PID {process.ProcessId}";
-                var observation = process.PresentAtTraceStart ? "Present at trace start" :
-                    process.ExitSeconds is not null ? "Exited" : "No exit observed";
+                var observation = process.StartupEntryId is not null
+                    ? "Observed; matched to an entry" : "Observed; no startup match";
+                if (process.PresentAtTraceStart) observation += " (already running)";
                 rows.Add(new("process:" + process.Id, name, entry?.Source ?? "Other recorded process",
                     process.PresentAtTraceStart ? null : process.LaunchSeconds,
                     interval is null ? process.CpuMilliseconds : interval.CpuMilliseconds,
@@ -721,7 +906,11 @@ public sealed partial class MainWindow
                     $"Attributed disk requests: {process.DiskRequests?.ToString("N0") ?? "--"} / longest ETW disk service: {StartupDiskService(process.LongestDiskServiceMilliseconds)}\n\n" +
                     $"Timing origin: {capture.TimingOrigin}. Costs cover the recorded window, not the process's entire lifetime. " +
                     "Disk time is not app wait. Command matches are candidates; app readiness is unmeasured.",
-                    process.StartupTriggerKind ?? "Unproven"));
+                    process.StartupTriggerKind ?? "Unproven",
+                    interval is null
+                        ? process.Memory.Select(sample => sample.PrivateWorkingSetBytes).Max()
+                        : interval.PeakPrivateWorkingSetBytes,
+                    process));
             }
         }
         foreach (var diagnostic in scope == 2 ? diagnostics.Where(item => item.Category != "Service") : [])
@@ -730,14 +919,19 @@ public sealed partial class MainWindow
                 ? diagnostic.Name : $"{diagnostic.FriendlyName} ({diagnostic.Name})";
             rows.Add(new("diagnostic:" + diagnostic.Id, itemName, $"Windows {diagnostic.Category}",
                 null, null, null, null, null, null,
-                $"{StartupDuration(diagnostic.TotalMilliseconds)} total / {StartupDuration(diagnostic.DegradationMilliseconds)} degraded",
+                $"Windows flagged; extra {StartupDuration(diagnostic.DegradationMilliseconds)}",
                 StartupDiagnosticDetails(diagnostic)));
         }
         foreach (var entry in inventory.Where(entry =>
-            (scope is 3 or 4 || (capture is null && scope == 0)) &&
-            (scope == 4 || capture is null || !capture.Processes.Any(process => process.StartupEntryId == entry.Id))))
+            scope is 3 or 4 &&
+            (scope == 4 || capture is not null && !capture.Processes.Any(process => process.StartupEntryId == entry.Id))))
         {
-            var state = entry.Enabled == false ? "Disabled" : capture is null || scope == 4 ? "Not measured" : "Not observed";
+            var state = scope == 4 ? entry.Enabled switch
+            {
+                true => "Enabled; not measured",
+                false => "Disabled; not measured",
+                _ => "State unknown; not measured"
+            } : "Not matched; may have run";
             rows.Add(new("entry:" + entry.Id, entry.Name, entry.Source, null, null, null, null, null, null, state,
                 $"{entry.Name}\n{entry.Source}\n{entry.Command}\n\nTrigger: {entry.Trigger}\n" +
                 $"Enabled: {(entry.Enabled is { } enabled ? enabled ? "Yes" : "No" : "Unknown")}\n{entry.Details}\n\n" +
@@ -749,26 +943,70 @@ public sealed partial class MainWindow
         var matches = rows.Where(row => query.Length == 0 || startupApps.MatchesSearch(row, query)).ToArray();
         startupApps.EmptyMessage = query.Length > 0 ? "No matching startup apps." : scope switch
         {
-            0 => "No startup process matches were observed.",
-            1 => "No recorded processes are available.",
+            0 => capture is null ? "No recording for this startup. Record the next startup to see observed app activity." : "No startup process matches were observed.",
+            1 => capture is null ? "No recording for this startup." : "No recorded processes are available.",
             2 => "Windows did not report any selected slow items for this boot.",
-            _ => "No unobserved startup entries."
+            3 => capture is null ? "No recording for this startup." : "No unmatched configured entries.",
+            _ => "No currently configured startup apps were found."
         };
         startupApps.SetRows(matches);
-        startupAppSummary.Text = $"{matches.Length:N0} of {rows.Count:N0} rows | Select a row for evidence" +
-            (capture is null && scope != 2 || scope == 4 ? " | Configuration only; not measured execution" : "") +
+        startupAppsClearFocus.Visibility = startupTimelineFocus is null ? Visibility.Collapsed : Visibility.Visible;
+        startupAppSummary.Text = $"{matches.Length:N0} of {rows.Count:N0} items" +
+            (startupTimelineFocus is not null ? " | App filter active" : "") +
             (startupSelectedInterval is { } selected ? $" | Selected time {StartupTimelineTime(selected.StartSeconds)} - {StartupTimelineTime(selected.EndSeconds)}" : "") +
-            ((capture is null || scope == 4) && startupInventory.Warnings.Length > 1 ? " | Inventory incomplete; see Measurement details" : "");
+            (scope == 4 && startupInventory.Warnings.Length > 0 ? " | Current inventory incomplete; see Advanced > Measurement details" : "");
         RenderStartupActivity();
     }
 
     private void ApplyStartupHistory()
     {
+        var comparable = StartupHistoryPresentation.EarlierComparable(SelectedStartup?.Boot, startupBoots.Boots);
+        startupHistoryReferenceUpdating = true;
+        try
+        {
+            startupHistoryReference.Items.Clear();
+            foreach (var boot in comparable)
+                startupHistoryReference.Items.Add(new ComboBoxItem { Tag = boot.Id,
+                    Content = $"{StartupDate(boot.BootStartUtc ?? boot.ReportedUtc)} · {boot.BootKind}" });
+            if (!comparable.Any(boot => boot.Id == startupHistoryReferenceId))
+                startupHistoryReferenceId = comparable.FirstOrDefault()?.Id;
+            startupHistoryReference.SelectedItem = startupHistoryReference.Items.OfType<ComboBoxItem>()
+                .FirstOrDefault(item => item.Tag as string == startupHistoryReferenceId);
+            startupHistoryReference.IsEnabled = comparable.Length > 0;
+        }
+        finally { startupHistoryReferenceUpdating = false; }
+        RenderStartupHistoryComparison();
         var query = startupHistorySearch.Text.Trim();
         var matches = startupRuns.Where(run => query.Length == 0 || startupHistory.MatchesSearch(run, query)).ToArray();
         startupHistory.EmptyMessage = query.Length > 0 ? "No matching boot history." : "No Windows boot records or startup recordings available.";
         startupHistory.SetRows(matches);
-        startupHistorySummary.Text = $"{matches.Length:N0} of {startupRuns.Length:N0} records | Select a boot to inspect its phases";
+        startupHistory.SetSelected(startupSelectedRun is { } id ? new[] { id } : Array.Empty<string>());
+        startupHistorySummary.Text = $"{matches.Length:N0} of {startupRuns.Length:N0} records";
+    }
+
+    private void RenderStartupHistoryComparison()
+    {
+        var selected = SelectedStartup?.Boot;
+        var previous = StartupHistoryPresentation.EarlierComparable(selected, startupBoots.Boots)
+            .FirstOrDefault(boot => boot.Id == startupHistoryReferenceId);
+        startupHistorySelected.Text = selected is null ? "--" :
+            $"{StartupDate(selected.BootStartUtc ?? selected.ReportedUtc)}\n{selected.BootKind}";
+        startupHistoryPrevious.Text = previous is null ? "--" :
+            $"{StartupDate(previous.BootStartUtc ?? previous.ReportedUtc)}\n{previous.BootKind}";
+        double?[] timings = [selected?.MainPathMilliseconds, previous?.MainPathMilliseconds,
+            selected?.PostBootMilliseconds, previous?.PostBootMilliseconds,
+            selected?.SignInWaitMilliseconds, previous?.SignInWaitMilliseconds];
+        var fractions = StartupHistoryPresentation.BarFractions(timings);
+        for (var index = 0; index < timings.Length; index++)
+        {
+            startupHistoryBars[index].Visibility = fractions[index] is null ? Visibility.Collapsed : Visibility.Visible;
+            startupHistoryBars[index].Value = fractions[index] ?? 0;
+            startupHistoryBarValues[index].Text = fractions[index] is null ? "Unavailable" : StartupHeadlineDuration(timings[index]);
+        }
+        startupHistoryDifference.Text = previous is null
+            ? "No comparable earlier startup."
+            : StartupHistoryPresentation.Difference(selected, previous);
+        ToolTipService.SetToolTip(startupHistoryDifference, "Sign-in wait is measured separately; app readiness is not measured.");
     }
 
     private string StartupMeasurementDetails()
@@ -876,6 +1114,5 @@ public sealed partial class MainWindow
         seconds is { } value && double.IsFinite(value) && value >= 0 ? $"+{value:0.000} s" : "--";
     private static string StartupDate(DateTime? time) =>
         time?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) ?? "--";
-    private static string StartupCoverageLabel(StartupCaptureResult? capture) =>
-        capture is null ? "Historical summary" : capture.Partial || capture.EventsLost > 0 ? "Partial measurements" : "Recorded window";
+    private static string StartupCoverageLabel(StartupCaptureResult? capture) => StartupSummary.CoverageLabel(capture);
 }

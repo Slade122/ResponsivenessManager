@@ -111,9 +111,6 @@ public sealed partial class MainWindow
         activity.Children.Add(endpoints);
         activity.Children.Add(processes);
         body.Children.Add(activity);
-        var scope = MemoryText("Interface usage · Activity views cover all adapters.", 11);
-        scope.Foreground = HeatBrushes.Label;
-        body.Children.Add(scope);
         var details = new StackPanel { Spacing = 10 };
         networkFacts = MemoryText("", 12);
         networkSource = MemoryText("", 11);

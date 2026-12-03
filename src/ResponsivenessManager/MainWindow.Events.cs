@@ -30,7 +30,7 @@ public sealed partial class MainWindow
     {
         EventAreaList.ItemsSource = eventAreaItems;
         EventSignatureList.ItemsSource = eventSignatureItems;
-        EventDetailText.Text = "Select an event kind to read its latest Windows message and recent occurrences.";
+        EventDetailText.Text = "Select an event.";
     }
 
     private void ApplyEvents(MonitorSnapshot snapshot, bool force = false)
@@ -50,7 +50,15 @@ public sealed partial class MainWindow
             : notable > 0 ? $"{notable} event kind{(notable == 1 ? "" : "s")} worth checking"
             : "No notable entries in collected logs";
         ToolTipService.SetToolTip(EventsHeadline, summary.Headline);
-        EventsBootText.Text = summary.Available ? summary.BootText() : "";
+        var boot = summary.Boots.Where(item => !item.Shutdown).MaxBy(item => item.Time);
+        var shutdown = summary.Boots.Where(item => item.Shutdown).MaxBy(item => item.Time);
+        var unexpected = summary.Events.Count(item => item.Area == SystemEventArea.Power && item.Weight == SystemEventWeight.Critical);
+        EventsBootText.Text = summary.Available ? string.Join(" · ", new[]
+        {
+            boot is null ? null : $"Startup {boot.Milliseconds / 1000.0:0.0} s" + (boot.Degraded ? " (Windows flagged)" : ""),
+            shutdown is null ? null : $"Shutdown {shutdown.Milliseconds / 1000.0:0.0} s" + (shutdown.Degraded ? " (Windows flagged)" : ""),
+            $"{unexpected:N0} unexpected shutdown entries",
+        }.Where(item => item is not null)) : "";
         EventsStatus.Text = !summary.Available
             ? summary.Status ?? "Reading Windows event logs…"
             : $"{summary.Events.Count:N0} collected entries · {summary.WindowDays} days · Updated {summary.BuiltAt:T}";
@@ -129,7 +137,7 @@ public sealed partial class MainWindow
             .Select(signature => new EventSignatureItem(signature, summary.WindowDays))
             .ToArray();
         EventsListCount.Text = matching.Length > items.Length
-            ? $"Showing {items.Length:N0} of {matching.Length:N0} event kinds · Select an area to narrow the list"
+            ? $"{items.Length:N0} of {matching.Length:N0} event kinds"
             : $"{items.Length:N0} event kind{(items.Length == 1 ? "" : "s")}";
         EventsListEmpty.Text = summary.Available ? "No events in this area." : "Event history unavailable.";
         EventsListEmpty.Visibility = items.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -185,16 +193,18 @@ public sealed partial class MainWindow
         if (item is null)
         {
             selectedEventSignature = null;
+            ToolTipService.SetToolTip(EventDetailText, null);
             EventDetailText.Text = appliedEvents?.Available == false
                 ? appliedEvents.Status ?? "Reading Windows event logs…"
-                : eventSignatureItems.Count == 0 ? "No events in this area. Select another area or rescan the event logs."
-                : "Select an event kind to read its latest Windows message and recent occurrences.";
+                : eventSignatureItems.Count == 0 ? "No events in this area."
+                : "Select an event.";
             return;
         }
         selectedEventSignature = item.Signature.Key;
         var latest = item.Signature.Latest;
         var header = $"{latest.Time:G} · {latest.LevelText} · {latest.Source} · {latest.Log} log (record {latest.RecordId})";
-        var context = $"{item.Title}\n{item.Advice}";
+        var context = item.Title;
+        ToolTipService.SetToolTip(EventDetailText, item.Advice);
         EventDetailText.Text = $"{context}\n\n{header}\nReading message…";
         var message = await Task.Run(() => SystemEventLogCollector.ReadMessage(latest));
         if (closed || version != eventDetailVersion)

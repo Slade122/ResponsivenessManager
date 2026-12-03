@@ -101,7 +101,6 @@ public sealed partial class MainWindow
         var body = new Grid { Padding = new Thickness(12), RowSpacing = 10 };
         Grid.SetColumn(body, 1);
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         body.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         GraphsView.Children.Add(body);
@@ -136,13 +135,8 @@ public sealed partial class MainWindow
         toolbar.Children.Add(reset);
         body.Children.Add(new ScrollViewer { Content = toolbar, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollMode = ScrollMode.Enabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
-        var help = new TextBlock
-        {
-            Text = "Hover: values · Wheel: zoom · Drag: pan · Double-click: live. GPU history resets when the selected adapter changes.",
-            FontSize = ResponsivenessManager.Services.Ui.FontSize(12), Foreground = HeatBrushes.Label, TextWrapping = TextWrapping.Wrap,
-        };
-        Grid.SetRow(help, 1);
-        body.Children.Add(help);
+        ToolTipService.SetToolTip(graphPlot,
+            "Hover: values · Wheel: zoom · Drag: pan · Double-click: live. GPU history resets when the selected adapter changes.");
         graphPlot.Background = (Brush)Application.Current.Resources["CardBrush"];
         graphPlot.CornerRadius = new CornerRadius(8);
         graphPlot.Height = 200;
@@ -167,9 +161,9 @@ public sealed partial class MainWindow
             graphDetailSelection = "";
             RenderGraphs();
         };
-        Grid.SetRow(graphPlotScroll, 2);
+        Grid.SetRow(graphPlotScroll, 1);
         body.Children.Add(graphPlotScroll);
-        Grid.SetRow(graphStatus, 3);
+        Grid.SetRow(graphStatus, 2);
         body.Children.Add(graphStatus);
         graphCanvas.SizeChanged += (_, _) => RenderGraphs();
         graphCanvas.PointerMoved += GraphPointerMoved;

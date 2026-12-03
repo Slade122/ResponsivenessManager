@@ -30,7 +30,8 @@ public sealed record TableColumn(string Header, double Width, Func<object, strin
 /// </summary>
 public sealed partial class DataTable : Grid
 {
-    private const double RowHeight = 26;
+    private readonly double rowHeight;
+    private readonly bool rowLines;
     private static readonly FontFamily CellFont = new("Segoe UI");
     private static readonly Brush HoverBrush = (Brush)Application.Current.Resources["FrozenHoverBrush"];
 
@@ -59,12 +60,14 @@ public sealed partial class DataTable : Grid
     private bool fitQueued;
 
     public DataTable(string id, IReadOnlyList<TableColumn> columns, Func<object, string> keyOf, int sortColumn, bool sortDescending,
-        bool selectable = false, int maximumRows = 2000, bool singleSelection = false)
+        bool selectable = false, int maximumRows = 2000, bool singleSelection = false, double rowHeight = 26, bool rowLines = false)
     {
         this.columns = columns;
         this.keyOf = keyOf;
         this.selectable = selectable;
         this.singleSelection = singleSelection;
+        this.rowHeight = rowHeight;
+        this.rowLines = rowLines;
         this.maximumRows = maximumRows;
         this.sortColumn = sortColumn;
         this.sortDescending = sortDescending;
@@ -72,7 +75,8 @@ public sealed partial class DataTable : Grid
         {
             foreach (var row in realized.Keys)
             {
-                row.Height = Ui.RowHeight(RowHeight);
+                if (row.RowDefinitions.Count > 0) row.RowDefinitions[0].Height = new GridLength(Ui.RowHeight(this.rowHeight));
+                if (double.IsFinite(row.Height)) row.Height = Ui.RowHeight(this.rowHeight);
                 row.Padding = new Thickness(Ui.RowPadding(12), 0, Ui.RowPadding(28), 0);
             }
         };
@@ -179,6 +183,7 @@ public sealed partial class DataTable : Grid
 
     public string EmptyMessage { get; set; } = "Nothing to show.";
     public Func<object, string>? RowToolTip { get; set; }
+    public Func<object, UIElement>? RowDetails { get; set; }
 
     public int Count => rows.Count;
 
@@ -240,9 +245,11 @@ public sealed partial class DataTable : Grid
     {
         if (singleSelection)
         {
+            var collapse = RowDetails is not null && Selected.Contains(keyOf(row));
             Selected.Clear();
-            Selected.Add(keyOf(row));
-            foreach (var element in realized.Keys) Paint(element);
+            if (!collapse) Selected.Add(keyOf(row));
+            if (RowDetails is null) foreach (var element in realized.Keys) Paint(element);
+            else Refresh();
         }
         RowTapped?.Invoke(row);
     }
@@ -394,7 +401,17 @@ public sealed partial class DataTable : Grid
     private Grid CreateRow()
     {
         var grid = CreateRowGrid(true);
-        grid.Height = Ui.RowHeight(RowHeight);
+        grid.Height = Ui.RowHeight(rowHeight);
+        if (rowLines)
+        {
+            grid.BorderBrush = (Brush)Application.Current.Resources["GridLineBrush"];
+            grid.BorderThickness = new Thickness(0, 0, 0, 1);
+        }
+        if (RowDetails is not null)
+        {
+            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(Ui.RowHeight(rowHeight)) });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        }
         grid.Padding = new Thickness(Ui.RowPadding(12), 0, Ui.RowPadding(28), 0);
         grid.Background = HeatBrushes.Transparent;
         if (selectable)
@@ -424,6 +441,16 @@ public sealed partial class DataTable : Grid
             Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(text, Microsoft.UI.Xaml.FontNumeralAlignment.Tabular);
             SetColumn(text, index + Offset);
             grid.Children.Add(text);
+        }
+
+        if (RowDetails is not null)
+        {
+            var details = new Border();
+            SetRow(details, 1);
+            SetColumnSpan(details, columns.Count + Offset);
+            details.Tapped += (_, args) => args.Handled = true;
+            grid.Children.Add(details);
+            CacheOf(grid).Details = details;
         }
 
         grid.PointerEntered += (sender, _) =>
@@ -460,9 +487,11 @@ public sealed partial class DataTable : Grid
         {
             if (singleSelection)
             {
+                var collapse = RowDetails is not null && Selected.Contains(keyOf(tapped));
                 Selected.Clear();
-                Selected.Add(keyOf(tapped));
-                foreach (var realizedRow in realized.Keys) Paint(realizedRow);
+                if (!collapse) Selected.Add(keyOf(tapped));
+                if (RowDetails is null) foreach (var realizedRow in realized.Keys) Paint(realizedRow);
+                else Refresh();
             }
             RowTapped?.Invoke(tapped);
         }
@@ -557,6 +586,22 @@ public sealed partial class DataTable : Grid
             }
         }
 
+        if (cache.Details is { } details)
+        {
+            var expanded = Selected.Contains(keyOf(row));
+            if (expanded && !ReferenceEquals(cache.DetailsRow, row))
+            {
+                details.Child = RowDetails!(row);
+                cache.DetailsRow = row;
+            }
+            else if (!expanded && cache.DetailsRow is not null)
+            {
+                details.Child = null;
+                cache.DetailsRow = null;
+            }
+            details.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+            element.Height = expanded ? double.NaN : Ui.RowHeight(rowHeight);
+        }
         Paint(element);
     }
 
@@ -605,6 +650,8 @@ public sealed partial class DataTable : Grid
         public Brush?[] Brush { get; } = new Brush?[columns];
         public bool? Selected { get; set; }
         public string? ToolTip { get; set; }
+        public Border? Details { get; set; }
+        public object? DetailsRow { get; set; }
         public Border?[] Markers { get; } = markers ? new Border?[columns] : [];
         public Brush?[] MarkerBrushes { get; } = markers ? new Brush?[columns] : [];
     }

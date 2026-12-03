@@ -23,6 +23,7 @@ public sealed class AppSettings
 
     public int MonitorPage { get; set; }
     public int StartupView { get; set; }
+    public int StartupResultsView { get; set; } = 5;
 
     public string CpuGrouping { get; set; } = "Hardware";
     /// <summary>App-wide CPU measurement: Time (busy), Utility (Windows % Processor Utility) or Etw (scheduler running time).</summary>

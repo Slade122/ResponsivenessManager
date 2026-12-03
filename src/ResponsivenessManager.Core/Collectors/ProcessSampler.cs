@@ -22,6 +22,7 @@ public sealed record ProcessSample(
     long CpuTime = 0,
     Recording.ProcessIdentity? Identity = null)
 {
+    public int SessionId { get; init; }
     public double? UserCpuPercent { get; init; }
     public double? KernelCpuPercent { get; init; }
     /// <summary>Share of machine time this process was running (cycle- or tick-based). CpuPercent may be rescaled to utility; this never is.</summary>
@@ -112,6 +113,7 @@ public sealed unsafe class ProcessSampler : IDisposable
             var processId = (int)*(nint*)(entry + 0x50);
             var workingSet = (long)*(nuint*)(entry + 0x90);
             var handleCount = (int)*(uint*)(entry + 0x60);
+            var sessionId = (int)*(uint*)(entry + 0x64);
             var privateBytes = (long)*(nuint*)(entry + 0xC8);
             var privateWorkingSet = *(long*)(entry + 0x08);
             var parentProcessId = (int)*(nint*)(entry + 0x58);
@@ -209,6 +211,7 @@ public sealed unsafe class ProcessSampler : IDisposable
                         cpuTime,
                         state.Identity ??= new(processId, createTime, state.Name))
                     {
+                        SessionId = sessionId,
                         UserCpuPercent = CpuComponent(userTime, state.UserTime, elapsedTicks, systemProcessorCount),
                         KernelCpuPercent = CpuComponent(kernelTime, state.KernelTime, elapsedTicks, systemProcessorCount),
                         BusyCpuPercent = CpuPercent(Math.Max(0, cpuTime - state.CpuTime), elapsedTicks, systemProcessorCount),

@@ -287,10 +287,10 @@ public sealed partial class MainWindow
               (nvml is { PcieMaxGeneration: > 0, PcieMaxWidth: > 0 } ? $"\nMaximum PCIe link: {nvml.PcieMaxGeneration}.0 x{nvml.PcieMaxWidth}" : "");
         gpuSource.Text = adapter is null ? "GPU telemetry unavailable."
             : $"Engines: {adapter.EngineSource}. Memory: {adapter.MemorySource}.\n{adapter.TelemetryStatus}\n{adapter.SensorStatus}";
-        monitorCounterStatus.Text = adapter is null ? "GPU telemetry unavailable; missing readings are not zero."
+        monitorCounterStatus.Text = adapter is null ? "GPU telemetry unavailable."
             : !fresh ? "GPU readings stale; waiting for a fresh sample."
-            : adapter.LoadPercent is null && adapter.Engines.Count == 0 ? "This adapter reports no GPU engines (display-only or basic display driver), so there is no GPU load to measure."
-            : adapter.LoadPercent is null ? "Waiting for a valid GPU engine interval; memory and sensors may still be available." : "";
+            : adapter.LoadPercent is null && adapter.Engines.Count == 0 ? "No GPU engine readings available."
+            : adapter.LoadPercent is null ? "Waiting for GPU engine readings." : "";
         monitorCounterStatus.Visibility = monitorCounterStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         ToolTipService.SetToolTip(monitorCounterStatus, null);
         RenderGpuHistory(adapter);

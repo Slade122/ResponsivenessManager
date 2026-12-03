@@ -143,10 +143,12 @@ public sealed partial class MainWindow
             targetText.Text = target is null
                 ? "No target thread sampled."
                 : $"Target: {target.Name} (PID {target.ProcessId}) | Busiest TID: {(target.BusiestThreadId > 0 ? $"{target.BusiestThreadId}" : "--")} | {target.BusiestThreadPercent:0}% of one logical processor\n" +
-                    $"Target sampled at {snapshot!.Time:HH:mm:ss}. Busy does not prove useful work or CPU-limited frames.";
+                    $"Sampled at {snapshot!.Time:HH:mm:ss}";
+            ToolTipService.SetToolTip(targetText, "Busy does not prove useful work or CPU-limited frames.");
             temperatureText.Text = snapshot?.System is { CpuTemperatureAvailable: true } system
-                ? $"CPU temperature: {system.CpuTemperatureCelsius:0} C (system sensor, not this thread's core)."
-                : "CPU temperature: not exposed by the current native sensor path.";
+                ? $"CPU temperature: {system.CpuTemperatureCelsius:0} C (system sensor)"
+                : "CPU temperature unavailable.";
+            ToolTipService.SetToolTip(temperatureText, "System sensor, not necessarily this thread's core.");
             temperatureText.Foreground = snapshot?.System is { CpuTemperatureAvailable: true } sensors
                 ? HeatBrushes.For(Heat.CpuTemperature, sensors.CpuTemperatureCelsius)
                 : HeatBrushes.Label;

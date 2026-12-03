@@ -1035,7 +1035,8 @@ internal sealed class ProcessInspectorWindow : Window
             if (requested == "Memory") memoryBaseline = baseline.Memory;
             else if (requested == "Modules") moduleBaseline = baseline.Modules;
             else handleBaseline = baseline.Handles;
-            status.Text = "Baseline saved. Refresh to compare; changes are observations, not proof of a leak.";
+            status.Text = "Baseline saved.";
+            ToolTipService.SetToolTip(status, "Refresh to compare. Changes are observations, not proof of a leak.");
         }
         catch (Exception exception)
         {

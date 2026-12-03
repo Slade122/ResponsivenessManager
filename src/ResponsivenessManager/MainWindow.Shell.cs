@@ -82,6 +82,7 @@ public sealed partial class MainWindow
             tabButtons[index] = item.Button;
             tabs[index] = item;
             if (index == MonitorTab) BuildMonitorNavigation();
+            if (index == StartupTab) BuildStartupNavigation();
         }
 
         tabButtons[MonitorTab].Visibility = Visibility.Collapsed;
@@ -210,6 +211,7 @@ public sealed partial class MainWindow
         var changed = currentTab != index;
         currentTab = index;
         UpdateMonitorNavigation();
+        UpdateStartupNavigation();
         machineOverview.Active = !minimized && overview;
         if (changed)
         {
@@ -596,6 +598,9 @@ public sealed partial class MainWindow
 
     private void FilterBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        var filter = FilterBox.Text.Trim();
+        var firstProcess = processes.FirstOrDefault(item => item.Row is { } row &&
+            (filter.Length == 0 || MatchesFilter(row, filter)));
         switch (e.Key)
         {
             case VirtualKey.Escape:
@@ -610,12 +615,12 @@ public sealed partial class MainWindow
 
                 e.Handled = true;
                 break;
-            case VirtualKey.Enter when processes.Count > 0:
-                Pin(processes[0]);
+            case VirtualKey.Enter when firstProcess is { } first:
+                Pin(first);
                 e.Handled = true;
                 break;
             case VirtualKey.Down when processes.Count > 0:
-                selectedProcessId ??= processes[0].ProcessId;
+                selectedProcessId ??= firstProcess?.ProcessId;
                 RefreshProcesses();
                 ProcessList.Focus(FocusState.Keyboard);
                 e.Handled = true;
@@ -625,7 +630,7 @@ public sealed partial class MainWindow
 
     // ---- Process actions ----
 
-    private ProcessItem? SelectedProcess => ProcessList.SelectedItem as ProcessItem;
+    private ProcessItem? SelectedProcess => ProcessList.SelectedItem is ProcessItem { Row: not null } item ? item : null;
 
     /// <summary>The process list only refreshes while visible; menu commands can run from any tab, so bring it current first.</summary>
     private ProcessItem? FreshSelectedProcess()
@@ -684,37 +689,42 @@ public sealed partial class MainWindow
 
     private void ProcessList_RightTapped(object sender, RightTappedRoutedEventArgs e)
     {
-        if ((e.OriginalSource as FrameworkElement)?.DataContext is not ProcessItem item)
+        if ((e.OriginalSource as FrameworkElement)?.DataContext is not ProcessItem { Row: not null } item)
         {
             return;
         }
 
         selectedProcessId = item.ProcessId;
         ProcessList.SelectedItem = item;
+        ShowProcessContextMenu(item, ProcessList, e.GetPosition(ProcessList));
+        e.Handled = true;
+    }
+
+    private void ShowProcessContextMenu(ProcessItem item, FrameworkElement target, Windows.Foundation.Point position)
+    {
         var inspected = item.Row;
+        if (inspected is null) return;
+        var selected = new ProcessItem();
+        selected.Update(inspected, false, impacts.GetValueOrDefault(inspected.ProcessId));
         var menu = new MenuFlyout();
-        if (inspected is not null)
-        {
-            Add("Process details", () => OpenProcessInspector(inspected));
-            AddProcessCaptureMenu(menu, inspected, OpenProcessCapture);
-            menu.Items.Add(new MenuFlyoutSeparator());
-        }
-        Add("Pin as target", () => Pin(item));
-        Add("Copy row", () => Copy(item));
-        Add("Copy name", () => SetClipboard(item.Name));
+        Add("Process details", () => OpenProcessInspector(inspected));
+        AddProcessCaptureMenu(menu, inspected, OpenProcessCapture);
         menu.Items.Add(new MenuFlyoutSeparator());
-        Add("Open file location", () => OpenLocation(item));
+        Add("Pin as target", () => Pin(selected));
+        Add("Copy row", () => Copy(selected));
+        Add("Copy name", () => SetClipboard(selected.Name));
         menu.Items.Add(new MenuFlyoutSeparator());
-        if (inspected is not null && item.ProcessId > 4)
+        Add("Open file location", () => OpenLocation(selected));
+        menu.Items.Add(new MenuFlyoutSeparator());
+        if (selected.ProcessId > 4)
         {
             Add(inspected.Suspended ? "Resume process" : "Suspend process",
                 () => _ = SuspendMonitorProcessAsync(inspected, !inspected.Suspended));
             Add("Analyze wait chain", () => _ = AnalyzeWaitChainAsync(inspected));
             Add("End process tree", () => _ = EndMonitorProcessAsync(inspected, tree: true));
         }
-        Add("End process", () => _ = EndProcessAsync(item));
-        menu.ShowAt(ProcessList, new FlyoutShowOptions { Position = e.GetPosition(ProcessList) });
-        e.Handled = true;
+        Add("End process", () => _ = EndProcessAsync(selected));
+        menu.ShowAt(target, new FlyoutShowOptions { Position = position });
 
         void Add(string text, Action action)
         {

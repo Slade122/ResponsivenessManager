@@ -1,7 +1,9 @@
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml;
 using ResponsivenessManager.Core;
 using ResponsivenessManager.Core.Analysis;
 using ResponsivenessManager.Core.Collectors;
+using ResponsivenessManager.Core.ResourceMonitor;
 using System.Collections.ObjectModel;
 
 namespace ResponsivenessManager.ViewModels;
@@ -73,6 +75,17 @@ public sealed class ProcessItem : Observable
     private string impactText = "";
     private SolidColorBrush impactBrush = HeatBrushes.Stale;
     private string? impactReasons;
+    private Thickness treeMargin = new(4, 0, 0, 0);
+    private Visibility treeExpandVisibility = Visibility.Collapsed;
+    private Visibility treeTotalVisibility = Visibility.Collapsed;
+    private string treeGlyph = "", treeToggleLabel = "";
+
+    public string TreeKey { get; private set; } = "";
+    public Thickness TreeMargin { get => treeMargin; private set => Set(ref treeMargin, value); }
+    public Visibility TreeExpandVisibility { get => treeExpandVisibility; private set => Set(ref treeExpandVisibility, value); }
+    public Visibility TreeTotalVisibility { get => treeTotalVisibility; private set => Set(ref treeTotalVisibility, value); }
+    public string TreeGlyph { get => treeGlyph; private set => Set(ref treeGlyph, value); }
+    public string TreeToggleLabel { get => treeToggleLabel; private set => Set(ref treeToggleLabel, value); }
 
     public string ImpactText { get => impactText; private set => Set(ref impactText, value); }
 
@@ -157,6 +170,10 @@ public sealed class ProcessItem : Observable
 
     public void Update(ProcessRow row, bool pinned, ImpactScore impact = default)
     {
+        TreeKey = "";
+        TreeMargin = new Thickness(4, 0, 0, 0);
+        TreeExpandVisibility = Visibility.Collapsed;
+        TreeTotalVisibility = Visibility.Collapsed;
         Row = row;
         processId = row.ProcessId;
         PidText = row.ProcessId.ToString();
@@ -200,6 +217,36 @@ public sealed class ProcessItem : Observable
         UpText = row.NetworkSendRateMbps is { } send ? Rate(ByteUnits.FromMegabits(send)) : "--";
         RowBrush = row.IsTarget ? HeatBrushes.TargetRow : HeatBrushes.Transparent;
         TagText = row.IsTarget ? pinned ? "PINNED" : "TARGET" : "";
+    }
+
+    public void UpdateTree(string key, string label, int depth, bool hasChildren, bool expanded,
+        ProcessTreeTotals totals, ProcessRow? row, bool pinned, ImpactScore impact, string? detail = null)
+    {
+        Update(row ?? new ProcessRow(0, label, 0, 0, null, false, 0, 0, null, null, 0, 0, false), pinned, impact);
+        if (row is null)
+        {
+            Row = null;
+            PidText = detail ?? $"{totals.Count:N0} processes";
+            ImpactText = InputText = FramesText = BusyText = ThreadText = ThreadsText = SwitchesText = CpuTimeText = CpuShareText =
+                CpuWaitText = GpuText = FaultsText = HandlesText = DiskText = TagText = "";
+            CpuWaitDetail = null;
+            GpuMemoryCells.Clear();
+        }
+        TreeKey = key;
+        TreeTotalVisibility = row is null ? Visibility.Visible : Visibility.Collapsed;
+        TreeMargin = new Thickness(4 + depth * 16 + (hasChildren ? 0 : 24), 0, 0, 0);
+        TreeExpandVisibility = hasChildren ? Visibility.Visible : Visibility.Collapsed;
+        TreeGlyph = expanded ? "\uE70D" : "\uE76C";
+        TreeToggleLabel = $"{(expanded ? "Collapse" : "Expand")} {label}" +
+            (row is null && key.StartsWith("process:", StringComparison.Ordinal) ? $" group, {detail}" : "");
+        CpuText = totals.CpuPercent >= 0.05 ? $"{totals.CpuPercent:0.0}%" : "";
+        CpuBrush = totals.CpuPercent >= 0.05 ? HeatBrushes.For(Heat.ProcessCpu, totals.CpuPercent) : HeatBrushes.Stale;
+        MemoryText = Bytes(totals.WorkingSetBytes);
+        PrivateText = Bytes(totals.PrivateBytes);
+        ReadText = totals.ReadMBps is { } read ? Rate(ByteUnits.FromMebibytes(read)) : "--";
+        WriteText = totals.WriteMBps is { } write ? Rate(ByteUnits.FromMebibytes(write)) : "--";
+        DownText = totals.ReceiveMbps is { } down ? Rate(ByteUnits.FromMegabits(down)) : "--";
+        UpText = totals.SendMbps is { } up ? Rate(ByteUnits.FromMegabits(up)) : "--";
     }
 
     private static string Bytes(long bytes) => ByteUnits.Size(bytes);

@@ -329,13 +329,17 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="240" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <TextBox x:Name="FilterBox" PlaceholderText="Search processes" ToolTipService.ToolTip="Search processes (Ctrl+F)" FontSize="12" MinHeight="28" Padding="8,4" CornerRadius="6"
                          TextChanged="FilterBox_TextChanged" KeyDown="FilterBox_KeyDown" />
                 <CheckBox x:Name="ShowAllBox" Grid.Column="1" Content="All processes" FontSize="12" MinWidth="0" Click="ShowAll_Click"
                           ToolTipService.ToolTip="Off: only processes doing something (CPU, GPU, disk, network, frames or slow input)" />
-                <TextBlock x:Name="ProcessCountText" Grid.Column="2" FontSize="11" Foreground="{ThemeResource LabelBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                <CheckBox x:Name="ProcessTreeToggle" Grid.Column="2" Content="Tree view" FontSize="12" MinWidth="0"
+                          Click="ProcessTreeToggle_Click" AutomationProperties.Name="Show process tree"
+                          ToolTipService.ToolTip="Group by session. Group rows show totals; expand them to see each process's own usage. RAM totals can count shared memory more than once." />
+                <TextBlock x:Name="ProcessCountText" Grid.Column="3" FontSize="11" Foreground="{ThemeResource LabelBrush}" VerticalAlignment="Center" HorizontalAlignment="Right" />
             </Grid>
             <ScrollViewer x:Name="ProcessHorizontalScroll" Grid.Row="1" HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
             <Grid x:Name="ProcessTableGrid" MinWidth="1474">
@@ -510,8 +514,15 @@
                                 </Grid.ColumnDefinitions>
                                 <controls:FrozenProcessColumn Grid.ColumnSpan="2">
                                 <Grid Background="{x:Bind RowBrush, Mode=OneWay}">
-                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="4,0">
+                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="{x:Bind TreeMargin, Mode=OneWay}">
+                                    <Button Content="{x:Bind TreeGlyph, Mode=OneWay}" Visibility="{x:Bind TreeExpandVisibility, Mode=OneWay}"
+                                            FontFamily="Segoe MDL2 Assets" FontSize="10" MinWidth="16" Width="16" MinHeight="24" Padding="0"
+                                            Style="{StaticResource FlatButtonStyle}" Click="ProcessTreeExpand_Click"
+                                            AutomationProperties.Name="{x:Bind TreeToggleLabel, Mode=OneWay}" />
                                     <TextBlock Text="{x:Bind Name, Mode=OneWay}" FontSize="13" />
+                                    <TextBlock Text="TOTAL" Visibility="{x:Bind TreeTotalVisibility, Mode=OneWay}" FontSize="10"
+                                               Foreground="{ThemeResource LabelBrush}" VerticalAlignment="Center"
+                                               AutomationProperties.Name="Total for this group" />
                                     <TextBlock Text="{x:Bind PidText, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource LabelBrush}" VerticalAlignment="Center" />
                                     <TextBlock Text="{x:Bind TagText, Mode=OneWay}" FontSize="10" FontWeight="Bold" Foreground="{ThemeResource AccentBrush}" VerticalAlignment="Center" />
                                 </StackPanel>
@@ -944,8 +955,7 @@
                                     </Grid.ColumnDefinitions>
                                     <Ellipse Width="6" Height="6" Fill="{x:Bind DotBrush}" VerticalAlignment="Top" Margin="0,5,0,0" />
                                     <StackPanel Grid.Column="1">
-                                        <TextBlock Text="{x:Bind Name}" FontSize="13" FontWeight="SemiBold" />
-                                        <TextBlock Text="{x:Bind Headline}" FontSize="11" Foreground="{ThemeResource LabelBrush}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{x:Bind Name}" FontSize="13" FontWeight="SemiBold" ToolTipService.ToolTip="{x:Bind Headline}" />
                                         <TextBlock Text="{x:Bind Counts}" FontSize="10" Foreground="{ThemeResource LabelBrush}" />
                                         <ProgressBar Value="{x:Bind SharePercent}" Maximum="100" Height="3" MinHeight="3" Margin="0,6,0,0"
                                                      Foreground="{x:Bind DotBrush}" Background="{ThemeResource GridLineBrush}"
@@ -994,7 +1004,7 @@
                         <ScrollViewer Grid.Row="2" x:Name="EventDetailPanel" MaxHeight="210" Padding="16,10" BorderBrush="{ThemeResource GridLineBrush}" BorderThickness="0,1,0,0"
                                       VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                             <TextBlock x:Name="EventDetailText" FontSize="12" Foreground="{ThemeResource LabelBrush}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                       Text="Select an event to read its latest Windows message." />
+                                       Text="Select an event." />
                         </ScrollViewer>
                     </Grid>
                 </Grid>

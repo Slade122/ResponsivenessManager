@@ -77,11 +77,19 @@ public sealed partial class MainWindow
                 return;
             }
 
+            if (item.Row is null)
+            {
+                tip.Content = item.TreeKey.StartsWith("session:", StringComparison.Ordinal)
+                    ? "Session total: CPU, memory, disk and network include all processes in this session. RAM can count shared memory more than once."
+                    : "Group total: CPU, memory, disk and network include this process and its descendants. Expand to see each process. RAM can count shared memory more than once.";
+                return;
+            }
+
             tip.Content = "Loading…";
             var (processId, processName, creationTime) = (item.ProcessId, item.Name, item.Row?.CreateTime ?? 0);
             var text = await Task.Run(() => Core.ResourceMonitor.ProcessDetails.Summary(processId, processName, creationTime));
-            if (!tip.IsOpen || !ReferenceEquals(name.DataContext, item) || item.ProcessId != processId ||
-                (item.Row?.CreateTime ?? 0) != creationTime) return;
+            if (!tip.IsOpen || !ReferenceEquals(name.DataContext, item) || item.Row is not { } currentRow ||
+                item.ProcessId != processId || currentRow.CreateTime != creationTime) return;
             tip.Content = new TextBlock
             {
                 Text = text,
@@ -147,12 +155,16 @@ public sealed partial class MainWindow
         foreach (var process in processes)
         {
             var width = TextMeasure.Width(process.Name, 13) + 8 + TextMeasure.Width(process.PidText, 11);
+            if (process.TreeTotalVisibility == Visibility.Visible)
+            {
+                width += 8 + TextMeasure.Width("TOTAL", 10);
+            }
             if (!string.IsNullOrEmpty(process.TagText))
             {
                 width += 8 + TextMeasure.Width(process.TagText, 10, weight: FontWeights.Bold);
             }
 
-            widest = Math.Max(widest, width + 8);
+            widest = Math.Max(widest, width + process.TreeMargin.Left + (process.TreeExpandVisibility == Visibility.Visible ? 24 : 0) + 4);
         }
 
         return widest;

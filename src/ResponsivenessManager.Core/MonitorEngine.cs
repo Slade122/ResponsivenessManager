@@ -520,6 +520,7 @@ public sealed class MonitorEngine : IDisposable
                 GpuMemoryAllocations = gpuSample.MemoryAllocations ?? [],
                 PrivateWorkingSetBytes = sample.PrivateWorkingSetBytes,
                 ParentProcessId = sample.ParentProcessId,
+                SessionId = sample.SessionId,
                 Suspended = sample.Suspended,
                 CpuTime = sample.CpuTime,
                 CpuMinuteAverage = MinuteAverage(sample, now.Ticks, seen),

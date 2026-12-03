@@ -197,7 +197,6 @@ public sealed partial class MainWindow
     private FrameworkElement BuildDefenderRecording()
     {
         var overview = new StackPanel { Padding = new Thickness(12, 10, 12, 0), Spacing = 8 };
-        overview.Children.Add(DefenderCaption("Record, then repeat the slow action. Protection stays on."));
         var buttons = DefenderToolbar();
         DefenderRecordButton = DefenderButton("Record 30 s", "DefenderRecordButton", RecordDefenderPerformance_Click);
         ToolTipService.SetToolTip(DefenderRecordButton, "Administrator access required. Adds diagnostic overhead and saves file paths and process names locally.");
@@ -211,7 +210,6 @@ public sealed partial class MainWindow
         DefenderRecordingStatus = DefenderText("Ready.", "DefenderRecordingStatus");
         overview.Children.Add(DefenderRecordingStatus);
         var defenderRecordingDetails = new StackPanel { Spacing = 8 };
-        defenderRecordingDetails.Children.Add(DefenderCaption("Scan rankings are event wall time, not CPU usage or time saved by adding exclusions."));
         DefenderReportPanel = new StackPanel { Spacing = 6, Visibility = Visibility.Collapsed };
         DefenderReportStatus = DefenderText("", "DefenderReportStatus");
         DefenderReportDetails = DefenderText("", "DefenderReportDetails");
@@ -234,6 +232,7 @@ public sealed partial class MainWindow
             TableColumn.Of<DefenderScanCostRow>("Longest scan event", ActivityReadings.WideWidth,
                 row => DefenderValue(row.Cost.MaximumMs, " ms"), row => row.Cost.MaximumMs, alignRight: false),
         }, row => $"{((DefenderScanCostRow)row).Kind}:{((DefenderScanCostRow)row).Cost.Path}", 3, true, maximumRows: 10000, singleSelection: true);
+        ToolTipService.SetToolTip(defenderCosts, "Scan rankings are event wall time, not CPU usage or time saved by adding exclusions.");
         defenderCosts.RowTapped += row =>
         {
             var item = (DefenderScanCostRow)row;
@@ -261,8 +260,8 @@ public sealed partial class MainWindow
         actions.Children.Add(defenderAddAppButton);
         actions.Children.Add(defenderAddFolderButton);
         return DefenderSearchView(defenderExclusionTable, "DefenderExclusions", "exclusions",
-            "Exclusions reduce scanning and protection · Select a row to review or remove",
-            out DefenderExclusionFilter, out defenderExclusionSection, actions);
+            "Exclusions reduce scanning and protection",
+            out DefenderExclusionFilter, out defenderExclusionSection, actions, "Select a row to review or remove.");
     }
 
     private FrameworkElement BuildDefenderAppChecks()

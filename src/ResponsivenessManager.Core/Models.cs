@@ -53,6 +53,8 @@ public sealed record ProcessRow(
     [JsonIgnore]
     public int ParentProcessId { get; init; }
     [JsonIgnore]
+    public int? SessionId { get; init; }
+    [JsonIgnore]
     public bool Suspended { get; init; }
     /// <summary>User + kernel CPU time since the process started, in 100 ns ticks.</summary>
     [JsonIgnore]
